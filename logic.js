@@ -4,11 +4,12 @@ export const VID = new Set(['mp4','m4v','mov','webm']);
 export const UNSUPPORTED = new Set(['heic','heif','avi','wmv','mts','m2ts','mpg','mpeg','mkv','3gp','raw','cr2','cr3','nef','arw','dng','tif','tiff']);
 const SKIP_DIRS = new Set(['$recycle.bin','system volume information','trashbox','trash','lost+found']);
 
+const WD5 = [['06:30', '08:00'], ['18:00', '22:00'], ['', '']], WE = [['08:00', '22:00'], ['', ''], ['', '']];
 export const DEFAULTS = {
   sub: true, photoSec: 10, videoSec: 30, sound: false, preload: true, fit: 'contain',
   recentDays: 30, recentEvery: 3,
-  weekday: [['06:30','08:00'],['18:00','22:00'],['','']],
-  weekend: [['08:00','22:00'],['',''],['','']],
+  // 0=日 1=月 … 6=土 7=祝
+  week: [WE, WD5, WD5, WD5, WD5, WD5, WE, WE], fx: 'auto', zoom: true,
   showFolder: true, showNow: true, showDate: true, clockDim: 'mid', clockStyle: 'A',
   ago: true, onThisDay: true, season: true, comfort: true, sky: true, tempPlay: true, tempClock: true, lat: 35.47, lon: 133.05
 };
@@ -33,13 +34,14 @@ export function cleanSettings(o) {
   const b = k => typeof s[k] === 'boolean' ? s[k] : d[k];
   const one = (k, a) => a.includes(s[k]) ? s[k] : d[k];
   const dec = (k, lo, hi) => { const n = s[k] === '' || s[k] == null ? NaN : Number(s[k]); return n >= lo && n <= hi ? n : d[k]; };
-  const ranges = k => !Array.isArray(s[k]) ? d[k].map(r => [...r])
-    : [0, 1, 2].map(i => { const r = s[k][i]; return Array.isArray(r) && isTime(r[0]) && isTime(r[1]) ? [r[0], r[1]] : ['', '']; });
+  const ranges = (a, def) => [0, 1, 2].map(i => { const r = (Array.isArray(a) ? a : def)[i]; return Array.isArray(r) && isTime(r[0]) && isTime(r[1]) ? [r[0], r[1]] : ['', '']; });
+  // Ver 1.1 までの「平日・土日」は、月〜金と土・日・祝に引き継ぐ
+  const from = i => Array.isArray(s.week) ? s.week[i] : i >= 1 && i <= 5 ? s.weekday : s.weekend;
   return {
     sub: b('sub'), photoSec: num(s.photoSec, 3, 3600, d.photoSec), videoSec: num(s.videoSec, 3, 3600, d.videoSec),
     sound: b('sound'), preload: b('preload'), fit: one('fit', ['contain', 'cover']),
     recentDays: num(s.recentDays, 1, 3650, d.recentDays), recentEvery: num(s.recentEvery, 0, 10, d.recentEvery),
-    weekday: ranges('weekday'), weekend: ranges('weekend'),
+    week: d.week.map((def, i) => ranges(from(i), def)), fx: one('fx', ['auto', 'fade', 'black', 'grow', 'slide']), zoom: b('zoom'),
     showFolder: b('showFolder'), showNow: b('showNow'), showDate: b('showDate'),
     clockDim: one('clockDim', ['high', 'mid', 'low']), clockStyle: one('clockStyle', ['A', 'B', 'C']),
     ago: b('ago'), onThisDay: b('onThisDay'), season: b('season'), comfort: b('comfort'), sky: b('sky'), tempPlay: b('tempPlay'), tempClock: b('tempClock'),
@@ -51,10 +53,37 @@ const mins = s => +s.slice(0, 2) * 60 + +s.slice(3);
 // 日をまたぐ時間帯（22:00〜1:00）は、始まった日の設定として扱う。始まりと終わりが同じなら24時間
 export function inSchedule(now, s) {
   const m = now.getHours() * 60 + now.getMinutes();
-  const of = day => (day === 0 || day === 6 ? s.weekend : s.weekday).filter(r => r[0] && r[1]).map(r => [mins(r[0]), mins(r[1])]);
-  const day = now.getDay();
-  return of(day).some(([a, b]) => b > a ? m >= a && m < b : m >= a)
-    || of((day + 6) % 7).some(([a, b]) => b <= a && m < b);
+  const of = d => s.week[dayKind(d)].filter(r => r[0] && r[1]).map(r => [mins(r[0]), mins(r[1])]);
+  return of(now).some(([a, b]) => b > a ? m >= a && m < b : m >= a)
+    || of(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1)).some(([a, b]) => b <= a && m < b);
+}
+
+// 日本の祝日（今の法律の決まりで計算。2099年まで。法律が変わったら直す）
+const FIXED = new Set([101, 211, 223, 429, 503, 504, 505, 811, 1103, 1123]), MONDAY = { 1: 2, 7: 3, 9: 3, 10: 2 };
+function baseHoliday(d) {
+  const y = d.getFullYear(), m = d.getMonth() + 1, day = d.getDate(), n = y - 1980;
+  if (FIXED.has(m * 100 + day)) return true;
+  if (MONDAY[m] && d.getDay() === 1 && Math.ceil(day / 7) === MONDAY[m]) return true;
+  if (m === 3) return day === Math.floor(20.8431 + 0.242194 * n - Math.floor(n / 4));
+  return m === 9 && day === Math.floor(23.2488 + 0.242194 * n - Math.floor(n / 4));
+}
+export function isHoliday(d) {
+  const at = k => new Date(d.getFullYear(), d.getMonth(), d.getDate() + k);
+  if (baseHoliday(d)) return true;
+  // 振替休日：日曜の祝日から祝日が続いた、次の日
+  for (let k = -1; baseHoliday(at(k)); k--) if (at(k).getDay() === 0) return true;
+  // 国民の休日：前後が祝日の日
+  return baseHoliday(at(-1)) && baseHoliday(at(1));
+}
+export const dayKind = d => isHoliday(d) ? 7 : d.getDay();
+
+// 切り替え方を選ぶ。動画が関わるとき（video）と、動きを減らす設定（calm）ではフェード系だけ
+export function pickFx(fx, video, calm, rnd = Math.random) {
+  if (calm) return 'fade';
+  if (video) return fx === 'black' ? 'black' : 'fade';
+  if (fx !== 'auto') return fx;
+  const r = rnd();
+  return r < .4 ? 'fade' : r < .6 ? 'black' : r < .85 ? 'grow' : 'slide';
 }
 
 // 最近のもの：更新日時が新しい、またはアプリが新しく見つけた日（seen）が新しい
@@ -228,3 +257,4 @@ export function cleanReading(o) {
   const t = o && o.t, h = o && o.h, at = o && o.at;
   return [t, h, at].every(Number.isFinite) && t > -50 && t < 80 && h >= 0 && h <= 100 ? { t, h, at } : null;
 }
+export const lastFolder = (root, p) => p.split('/').slice(-2, -1)[0] || root;

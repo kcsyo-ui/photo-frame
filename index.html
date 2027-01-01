@@ -27,13 +27,15 @@
   <label class="row">動画の音を出す<input type="checkbox" name="sound"></label>
   <label class="row">動画を先に読み込む（途中で止まりにくい）<input type="checkbox" name="preload"></label>
   <label class="row">写真の大きさ<select name="fit"><option value="contain">全体を映す</option><option value="cover">画面いっぱい（端は切れる）</option></select></label>
+  <label class="row">切り替え方<select name="fx"><option value="auto">おまかせ（おすすめ）</option><option value="fade">重ねてフェード</option><option value="black">黒をはさむフェード</option><option value="grow">ふわっと拡大</option><option value="slide">横にスライド</option></select></label>
+  <label class="row">写真をゆっくりズーム<input type="checkbox" name="zoom"></label>
   <h2>写真の選び方</h2>
   <label class="row">「最近」の日数<input type="number" name="recentDays" min="1" max="3650"></label>
   <label class="row">最近のものを出す割合<select name="recentEvery"><option value="2">2枚に1枚</option><option value="3">3枚に1枚</option><option value="5">5枚に1枚</option><option value="0">優先しない</option></select></label>
   <label class="row">「○年前の今日」の写真を多めに出す<input type="checkbox" name="onThisDay"></label>
   <label class="row">季節の写真を多めに出す<input type="checkbox" name="season"></label>
   <h2>写真の上に出すもの</h2>
-  <label class="row">フォルダ名・サブフォルダ名<input type="checkbox" name="showFolder"></label>
+  <label class="row">フォルダ名（一番下のサブフォルダ）<input type="checkbox" name="showFolder"></label>
   <label class="row">現在の日時<input type="checkbox" name="showNow"></label>
   <label class="row">撮影日（分かるものだけ）<input type="checkbox" name="showDate"></label>
   <label class="row">何年前の写真か<input type="checkbox" name="ago"></label>
@@ -46,8 +48,9 @@
   <label class="row">月の形・日の出と日の入り<input type="checkbox" name="sky"></label>
   <div class="row"><span>場所（初期値は松江）</span><span class="pair"><label>緯度 <input type="number" name="lat" step="any"></label><label>経度 <input type="number" name="lon" step="any"></label></span></div>
   <h2>再生時刻</h2>
-  <p class="note">これ以外の時間はデジタル時計になります。22:00〜1:00のように日をまたいでもかまいません。0:00〜0:00は一日中です。</p>
-  <fieldset id="weekday"><legend>平日</legend></fieldset><fieldset id="weekend"><legend>土日</legend></fieldset>
+  <p class="note">曜日を押すと時刻を変えられます（1日に3つまで）。これ以外の時間は時計になります。祝日と振替休日は、曜日より「祝」を優先します。22:00〜1:00のように日をまたいでもかまいません。0:00〜0:00は一日中です。<span id="today"></span></p>
+  <div id="week"></div>
+  <p class="btns"><button type="button" id="cpWeek">月を火〜金へコピー</button><button type="button" id="cpEnd">土を日・祝へコピー</button></p>
   <h2>温湿度計（SwitchBot）</h2>
   <p class="note">GASのウェブアプリのURLと、ログに出た合言葉を入れます。SwitchBotのトークンはここに入れないでください。</p>
   <label class="row">URL<input type="url" id="feedUrl" autocomplete="off" spellcheck="false"></label>

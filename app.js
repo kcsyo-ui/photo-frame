@@ -1,7 +1,7 @@
-import { kindOf, skipDir, cleanSettings, inSchedule, isRecent, isToday, isSeason, Picker, mergeIndex, dateFromName, exifDate, takenLabel, comfort, sunTimes, moon, okFeedUrl, cleanReading, fmtTime, fmtDay, folderLabel } from './logic.js';
+import { kindOf, skipDir, cleanSettings, inSchedule, isRecent, isToday, isSeason, Picker, mergeIndex, dateFromName, exifDate, takenLabel, comfort, sunTimes, moon, okFeedUrl, cleanReading, fmtTime, fmtDay, folderLabel, lastFolder, pickFx, dayKind } from './logic.js';
 import { Clock } from './clock.js';
 
-const VERSION = '1.1';
+const VERSION = '1.2';
 const $ = id => document.getElementById(id);
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const READ_TIMEOUT = 60000, RESCAN_MS = 3 * 3600e3, RETRY_MS = 60000, PRELOAD_MAX = 150 * 1048576, HIST_MAX = 51;
@@ -136,7 +136,8 @@ async function prepare(it) {
 function drop(m) {
   if (!m) return;
   if (m.el instanceof HTMLVideoElement) { m.el.onerror = null; m.el.pause(); m.el.removeAttribute('src'); m.el.load(); }
-  if (m.el) m.el.remove();
+  if (m.zoom) m.zoom.cancel();
+  if (m.box) m.box.remove();
   URL.revokeObjectURL(m.url);
 }
 // つながらない間は時計にして、1分後につなぎ直し＋探し直しをする
@@ -164,17 +165,27 @@ async function getNext(alive) {
 }
 
 /* ---- 表示 ---- */
-function show(m) {
-  const old = current; current = m;
-  m.el.className = 'slide ' + S.fit;
-  $('stage').append(m.el);
-  requestAnimationFrame(() => requestAnimationFrame(() => m.el.classList.add('on')));
-  if (old) { if (old.el.pause) old.el.pause(); old.el.classList.remove('on'); setTimeout(() => drop(old), 900); }
-  labels(); tick();
+const calm = matchMedia('(prefers-reduced-motion: reduce)');
+const FX = {
+  fade: (o, n) => [n.animate([{ opacity: 0 }, { opacity: 1 }], o)],
+  black: (o, n, p) => [n.animate([{ opacity: 0 }, { opacity: 0, offset: .5 }, { opacity: 1 }], { ...o, duration: o.duration * 1.4 }), p && p.animate([{ opacity: 1 }, { opacity: 0, offset: .45 }, { opacity: 0 }], { ...o, duration: o.duration * 1.4 })],
+  grow: (o, n, p) => [n.animate([{ opacity: 0, transform: 'scale(.9)' }, { opacity: 1, transform: 'none' }], o), p && p.animate([{ transform: 'none' }, { transform: 'scale(1.08)' }], o)],
+  slide: (o, n, p) => [n.animate([{ transform: 'translateX(100%)' }, { transform: 'none' }], o), p && p.animate([{ transform: 'none' }, { transform: 'translateX(-100%)' }], o)]
+};
+function show(m, quick) {
+  const old = current, video = x => x && x.it.k === 'v'; current = m;
+  m.box = document.createElement('div'); m.box.className = 'slide'; m.el.className = S.fit; m.box.append(m.el); $('stage').append(m.box);
+  const name = quick ? 'fade' : pickFx(S.fx, video(m) || video(old), calm.matches), o = { duration: quick ? 300 : 1200, easing: 'ease-in-out', fill: 'both' };
+  if (S.zoom && !video(m) && !calm.matches) m.zoom = m.el.animate([{ transform: 'scale(1)' }, { transform: 'scale(1.06)' }], { duration: S.photoSec * 1000 + 1500, easing: 'linear', fill: 'both' });
+  const run = FX[name](o, m.box, old && old.box);
+  m.box.dataset.fx = name;
+  if (old) { if (old.el.pause) old.el.pause(); setTimeout(() => drop(old), run[0].effect.getTiming().duration + 100); }
+  labels();
+  tick();
 }
 function labels() {
   const m = current, put = (id, on, t) => { $(id).textContent = t; $(id).hidden = !on || !t; };
-  put('folder', S.showFolder && m, m ? folderLabel(root.name, m.it.p) : '');
+  put('folder', S.showFolder && m, m ? lastFolder(root.name, m.it.p) : '');
   put('taken', m, m ? takenLabel(m.date, new Date(), S) : '');
   const r = reading();
   put('room', m && S.tempPlay && feed, r ? `室温 ${r.t}℃　湿度 ${r.h}%` : '');
@@ -271,7 +282,8 @@ async function loop() {
         hist.splice(want, 1); if (want < cur) { cur--; goal = Math.max(0, want - 1); } else goal = want;
         await handleFail(it, err); if (goal === cur && current) await hold(alive, settled); continue;
       }
-      cur = goal; auto = false; show(m); showClock(false); left = null; startAhead();
+      const quick = !!current && !auto;   // タップで動かしたときは短く
+      cur = goal; auto = false; show(m, quick); showClock(false); left = null; startAhead();
       await hold(alive, settled);
     } catch (e) { console.error(e); await sleep(1000); }
   }
@@ -295,7 +307,7 @@ async function hold(alive, settled) {
     else if (q.ended || q.ms <= 0 || q.wait <= 0) { goal = cur + 1; auto = true; return; }
     await sleep(50);
     const n = performance.now(), dt = n - t; t = n;
-    if (paused !== wasPaused) { wasPaused = paused; if (v) paused ? v.pause() : v.play().catch(() => {}); }
+    if (paused !== wasPaused) { wasPaused = paused; if (v) paused ? v.pause() : v.play().catch(() => {}); if (m.zoom) paused ? m.zoom.pause() : m.zoom.play(); }
     if (paused) continue;
     if (q.started) q.ms -= dt; else q.wait -= dt;
   }
@@ -368,18 +380,32 @@ document.addEventListener('keydown', e => {
 
 /* ---- 設定画面 ---- */
 const F = $('form');
-const CHECKS = ['sub', 'sound', 'preload', 'showFolder', 'showNow', 'showDate', 'ago', 'onThisDay', 'season', 'comfort', 'sky', 'tempPlay', 'tempClock'], VALS = ['photoSec', 'videoSec', 'fit', 'recentDays', 'recentEvery', 'clockDim', 'clockStyle', 'lat', 'lon'];
-for (const k of ['weekday', 'weekend']) for (let i = 0; i < 3; i++) {
-  const d = document.createElement('div'); d.className = 'range';
-  const mk = j => { const x = document.createElement('input'); x.type = 'time'; x.name = `${k}${i}${j}`; x.setAttribute('aria-label', `${k === 'weekday' ? '平日' : '土日'} ${i + 1}つ目の${j ? '終わり' : '始まり'}`); return x; };
-  const c = document.createElement('button'); c.type = 'button'; c.textContent = '消す';
-  const a = mk(0), b = mk(1); c.onclick = () => { a.value = b.value = ''; };
-  d.append(a, '〜', b, c); $(k).append(d);
+const CHECKS = ['sub', 'sound', 'preload', 'showFolder', 'showNow', 'showDate', 'ago', 'onThisDay', 'season', 'comfort', 'sky', 'tempPlay', 'tempClock', 'zoom'], VALS = ['photoSec', 'videoSec', 'fit', 'recentDays', 'recentEvery', 'clockDim', 'clockStyle', 'lat', 'lon', 'fx'];
+const DAYS = [[1, '月'], [2, '火'], [3, '水'], [4, '木'], [5, '金'], [6, '土'], [0, '日'], [7, '祝']];
+const inp = (d, i, j) => F.elements[`w${d}${i}${j}`], getDay = d => [0, 1, 2].map(i => [inp(d, i, 0).value, inp(d, i, 1).value]);
+const setDay = (d, a) => { a.forEach((r, i) => r.forEach((v, j) => { inp(d, i, j).value = v; })); summary(d); };
+const clockText = v => v.replace(/^0/, '');
+function summary(d) { const t = getDay(d).filter(r => r[0] && r[1]).map(r => r[0] === r[1] ? '一日中' : clockText(r[0]) + '〜' + clockText(r[1])); $('sum' + d).textContent = t.join('　') || '再生しない（時計だけ）'; }
+for (const [d, name] of DAYS) {
+  const box = document.createElement('details'), head = document.createElement('summary'), b = document.createElement('b'), t = document.createElement('span');
+  b.textContent = name; b.className = 'd' + d; t.id = 'sum' + d; head.append(b, t); box.append(head); box.id = 'day' + d;
+  for (let i = 0; i < 3; i++) {
+    const row = document.createElement('div'); row.className = 'range';
+    const mk = j => { const x = document.createElement('input'); x.type = 'time'; x.name = `w${d}${i}${j}`; x.setAttribute('aria-label', `${name} ${i + 1}つ目の${j ? '終わり' : '始まり'}`); x.oninput = () => summary(d); return x; };
+    const c = document.createElement('button'); c.type = 'button'; c.textContent = '消す';
+    const a = mk(0), z = mk(1); c.onclick = () => { a.value = z.value = ''; summary(d); };
+    row.append(a, '〜', z, c); box.append(row);
+  }
+  $('week').append(box);
 }
+const copyDay = (from, to) => { const a = getDay(from); for (const d of to) setDay(d, a); };
+$('cpWeek').onclick = () => copyDay(1, [2, 3, 4, 5]);
+$('cpEnd').onclick = () => copyDay(6, [0, 7]);
 function fill() {
   for (const k of CHECKS) F.elements[k].checked = S[k];
   for (const k of VALS) F.elements[k].value = S[k];
-  for (const k of ['weekday', 'weekend']) S[k].forEach((r, i) => { F.elements[`${k}${i}0`].value = r[0]; F.elements[`${k}${i}1`].value = r[1]; });
+  S.week.forEach((a, d) => setDay(d, a));
+  const k = dayKind(new Date()); $('today').textContent = `今日は「${DAYS.find(x => x[0] === k)[1]}」の時刻で動きます。`;
   $('err').textContent = '';
 }
 F.addEventListener('submit', e => {
@@ -387,20 +413,18 @@ F.addEventListener('submit', e => {
   const o = {};
   for (const k of CHECKS) o[k] = F.elements[k].checked;
   for (const k of VALS) o[k] = F.elements[k].value;
-  for (const k of ['weekday', 'weekend']) {
-    o[k] = [0, 1, 2].map(i => [F.elements[`${k}${i}0`].value, F.elements[`${k}${i}1`].value]);
-    if (o[k].some(r => !r[0] !== !r[1])) { $('err').textContent = '再生時刻は、始まりと終わりの両方を入れてください'; return; }
-  }
-  const sub = S.sub, was = JSON.stringify([S.weekday, S.weekend]); S = cleanSettings(o);
+  o.week = [0, 1, 2, 3, 4, 5, 6, 7].map(getDay);
+  for (const [d, name] of DAYS) if (o.week[d].some(r => !r[0] !== !r[1])) { $('day' + d).open = true; $('day' + d).scrollIntoView({ block: 'center' }); $('err').textContent = `「${name}」の再生時刻は、始まりと終わりの両方を入れてください`; return; }
+  const sub = S.sub, was = JSON.stringify(S.week); S = cleanSettings(o);
   localStorage.setItem('settings', JSON.stringify(S));
-  groupAt = 0; if (was !== JSON.stringify([S.weekday, S.weekend])) override = null; look();
+  groupAt = 0; if (was !== JSON.stringify(S.week)) override = null; look();
   if (S.sub !== sub && root) restart();
   $('dlg').close();
 });
 $('bCancel').onclick = () => $('dlg').close();
 $('bDir').onclick = chooseFolder;
 $('bScan').onclick = async () => { if (await checkAllowed(true).catch(() => false)) { netDownUntil = 0; bad.clear(); dirCache.clear(); scan(); status(); } };
-function look() { document.body.dataset.dim = S.clockDim; wasClock = false; if (current) current.el.className = `slide ${S.fit} on`; labels(); tick(); }
+function look() { document.body.dataset.dim = S.clockDim; wasClock = false; if (current) { current.el.className = S.fit; if (!S.zoom && current.zoom) { current.zoom.cancel(); current.zoom = null; } } labels(); tick(); }
 function status() {
   $('dir').textContent = root ? root.name : '未選択';
   const it = index ? index.items : partial;
