@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="ja"><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob:; media-src blob:; manifest-src 'self'; worker-src 'self'; connect-src https://script.google.com https://script.googleusercontent.com; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><meta name="referrer" content="no-referrer"><meta name="theme-color" content="#000000">
+<title>フォトフレーム</title><link rel="manifest" href="manifest.webmanifest"><link rel="icon" href="icon-192.png"><link rel="stylesheet" href="style.css"></head>
+<body>
+<div id="screen">
+  <div id="stage"></div>
+  <div class="tags left"><span id="folder" hidden></span><span id="taken" hidden></span></div>
+  <div class="tags right"><span id="room" hidden></span><span id="now" hidden></span></div>
+  <p id="toast" role="status" hidden></p>
+  <div id="clock"><div id="cbox"></div><p id="msg"></p></div>
+</div>
+<div id="bar" hidden><p id="path"></p><div>
+  <button id="bPause">一時停止</button><button id="bPrev">前へ</button><button id="bNext">次へ</button><button id="bMode">今だけ再生</button><button id="bFull">全画面</button><button id="bSet">設定</button></div></div>
+<dialog id="dlg" aria-labelledby="h"><form id="form" novalidate>
+  <h1 id="h">設定 <small id="ver"></small></h1>
+  <h2>写真の場所</h2>
+  <p class="row"><span>フォルダ：<b id="dir"></b></span><button type="button" id="bDir">フォルダを選ぶ</button></p>
+  <label class="row">サブフォルダも含める<input type="checkbox" name="sub"></label>
+  <p id="st" class="note"></p>
+  <p class="btns"><button type="button" id="bScan">探し直す</button><button type="button" id="bTest">接続テスト</button></p>
+  <p id="test" class="note" aria-live="polite"></p>
+  <h2>再生</h2>
+  <label class="row">写真1枚の秒数<input type="number" name="photoSec" min="3" max="3600"></label>
+  <label class="row">動画1本の最大秒数<input type="number" name="videoSec" min="3" max="3600"></label>
+  <label class="row">動画の音を出す<input type="checkbox" name="sound"></label>
+  <label class="row">動画を先に読み込む（途中で止まりにくい）<input type="checkbox" name="preload"></label>
+  <label class="row">写真の大きさ<select name="fit"><option value="contain">全体を映す</option><option value="cover">画面いっぱい（端は切れる）</option></select></label>
+  <h2>写真の選び方</h2>
+  <label class="row">「最近」の日数<input type="number" name="recentDays" min="1" max="3650"></label>
+  <label class="row">最近のものを出す割合<select name="recentEvery"><option value="2">2枚に1枚</option><option value="3">3枚に1枚</option><option value="5">5枚に1枚</option><option value="0">優先しない</option></select></label>
+  <label class="row">「○年前の今日」の写真を多めに出す<input type="checkbox" name="onThisDay"></label>
+  <label class="row">季節の写真を多めに出す<input type="checkbox" name="season"></label>
+  <h2>写真の上に出すもの</h2>
+  <label class="row">フォルダ名・サブフォルダ名<input type="checkbox" name="showFolder"></label>
+  <label class="row">現在の日時<input type="checkbox" name="showNow"></label>
+  <label class="row">撮影日（分かるものだけ）<input type="checkbox" name="showDate"></label>
+  <label class="row">何年前の写真か<input type="checkbox" name="ago"></label>
+  <label class="row">室温と湿度<input type="checkbox" name="tempPlay"></label>
+  <h2>時計の画面</h2>
+  <label class="row">時計の種類<select name="clockStyle"><option value="A">A パタパタ（黒）</option><option value="B">B パタパタ（置き時計風）</option><option value="C">C 腕時計風</option></select></label>
+  <label class="row">時計の明るさ<select name="clockDim"><option value="high">明るめ</option><option value="mid">ふつう</option><option value="low">暗め</option></select></label>
+  <label class="row">室温と湿度<input type="checkbox" name="tempClock"></label>
+  <label class="row">快適さマーク<input type="checkbox" name="comfort"></label>
+  <label class="row">月の形・日の出と日の入り<input type="checkbox" name="sky"></label>
+  <div class="row"><span>場所（初期値は松江）</span><span class="pair"><label>緯度 <input type="number" name="lat" step="any"></label><label>経度 <input type="number" name="lon" step="any"></label></span></div>
+  <h2>再生時刻</h2>
+  <p class="note">これ以外の時間はデジタル時計になります。22:00〜1:00のように日をまたいでもかまいません。0:00〜0:00は一日中です。</p>
+  <fieldset id="weekday"><legend>平日</legend></fieldset><fieldset id="weekend"><legend>土日</legend></fieldset>
+  <h2>温湿度計（SwitchBot）</h2>
+  <p class="note">GASのウェブアプリのURLと、ログに出た合言葉を入れます。SwitchBotのトークンはここに入れないでください。</p>
+  <label class="row">URL<input type="url" id="feedUrl" autocomplete="off" spellcheck="false"></label>
+  <label class="row">合言葉<input type="password" id="feedKey" autocomplete="off"></label>
+  <p class="btns"><button type="button" id="bRoom">登録・確認</button><button type="button" id="bRoomDel">登録を消す</button></p>
+  <p id="roomSt" class="note" aria-live="polite"></p>
+  <div class="foot"><span id="err" role="alert"></span><button type="button" id="bCancel">やめる</button><button class="main">保存</button></div>
+</form></dialog>
+<script type="module" src="app.js"></script></body></html>

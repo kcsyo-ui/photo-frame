@@ -1,0 +1,230 @@
+// 画面や通信に関係しない計算だけを置くファイル
+export const IMG = new Set(['jpg','jpeg','png','webp','gif','bmp','avif','jfif']);
+export const VID = new Set(['mp4','m4v','mov','webm']);
+export const UNSUPPORTED = new Set(['heic','heif','avi','wmv','mts','m2ts','mpg','mpeg','mkv','3gp','raw','cr2','cr3','nef','arw','dng','tif','tiff']);
+const SKIP_DIRS = new Set(['$recycle.bin','system volume information','trashbox','trash','lost+found']);
+
+export const DEFAULTS = {
+  sub: true, photoSec: 10, videoSec: 30, sound: false, preload: true, fit: 'contain',
+  recentDays: 30, recentEvery: 3,
+  weekday: [['06:30','08:00'],['18:00','22:00'],['','']],
+  weekend: [['08:00','22:00'],['',''],['','']],
+  showFolder: true, showNow: true, showDate: true, clockDim: 'mid', clockStyle: 'A',
+  ago: true, onThisDay: true, season: true, comfort: true, sky: true, tempPlay: true, tempClock: true, lat: 35.47, lon: 133.05
+};
+
+export function kindOf(name) {
+  if (name.startsWith('.')) return null;
+  const i = name.lastIndexOf('.');
+  if (i < 0) return null;
+  const e = name.slice(i + 1).toLowerCase();
+  return IMG.has(e) ? 'i' : VID.has(e) ? 'v' : UNSUPPORTED.has(e) ? 'x' : null;
+}
+export function skipDir(name) {
+  return /^[.@#]/.test(name) || SKIP_DIRS.has(name.toLowerCase());
+}
+
+const isTime = s => typeof s === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(s);
+const num = (v, lo, hi, d) => { const n = Math.round(Number(v)); return v !== '' && v != null && Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : d; };
+
+// 保存された設定が壊れていても必ず使える形にする
+export function cleanSettings(o) {
+  const d = DEFAULTS, s = (o && typeof o === 'object') ? o : {};
+  const b = k => typeof s[k] === 'boolean' ? s[k] : d[k];
+  const one = (k, a) => a.includes(s[k]) ? s[k] : d[k];
+  const dec = (k, lo, hi) => { const n = s[k] === '' || s[k] == null ? NaN : Number(s[k]); return n >= lo && n <= hi ? n : d[k]; };
+  const ranges = k => !Array.isArray(s[k]) ? d[k].map(r => [...r])
+    : [0, 1, 2].map(i => { const r = s[k][i]; return Array.isArray(r) && isTime(r[0]) && isTime(r[1]) ? [r[0], r[1]] : ['', '']; });
+  return {
+    sub: b('sub'), photoSec: num(s.photoSec, 3, 3600, d.photoSec), videoSec: num(s.videoSec, 3, 3600, d.videoSec),
+    sound: b('sound'), preload: b('preload'), fit: one('fit', ['contain', 'cover']),
+    recentDays: num(s.recentDays, 1, 3650, d.recentDays), recentEvery: num(s.recentEvery, 0, 10, d.recentEvery),
+    weekday: ranges('weekday'), weekend: ranges('weekend'),
+    showFolder: b('showFolder'), showNow: b('showNow'), showDate: b('showDate'),
+    clockDim: one('clockDim', ['high', 'mid', 'low']), clockStyle: one('clockStyle', ['A', 'B', 'C']),
+    ago: b('ago'), onThisDay: b('onThisDay'), season: b('season'), comfort: b('comfort'), sky: b('sky'), tempPlay: b('tempPlay'), tempClock: b('tempClock'),
+    lat: dec('lat', -65, 65), lon: dec('lon', -180, 180)
+  };
+}
+
+const mins = s => +s.slice(0, 2) * 60 + +s.slice(3);
+// 日をまたぐ時間帯（22:00〜1:00）は、始まった日の設定として扱う。始まりと終わりが同じなら24時間
+export function inSchedule(now, s) {
+  const m = now.getHours() * 60 + now.getMinutes();
+  const of = day => (day === 0 || day === 6 ? s.weekend : s.weekday).filter(r => r[0] && r[1]).map(r => [mins(r[0]), mins(r[1])]);
+  const day = now.getDay();
+  return of(day).some(([a, b]) => b > a ? m >= a && m < b : m >= a)
+    || of((day + 6) % 7).some(([a, b]) => b <= a && m < b);
+}
+
+// 最近のもの：更新日時が新しい、またはアプリが新しく見つけた日（seen）が新しい
+export function isRecent(it, now, days) {
+  const t = Math.max(it.m || 0, it.seen || 0);
+  return t > now - days * 864e5 && t <= now + 864e5;
+}
+
+// 撮影日 d は 20261018 のような数。0 は分からない
+export const isToday = (it, now) => !!it.d && it.d % 10000 === (now.getMonth() + 1) * 100 + now.getDate() && Math.floor(it.d / 10000) < now.getFullYear();
+// 季節：今の月と前後1か月に撮ったもの
+export function isSeason(it, now) {
+  if (!it.d) return false;
+  const gap = Math.abs(Math.floor(it.d / 100) % 100 - (now.getMonth() + 1));
+  return gap <= 1 || gap >= 11;
+}
+
+export class Picker {
+  constructor(rnd = Math.random) { this.rnd = rnd; this.decks = {}; this.n = {}; this.streak = 0; this.last = null; }
+  static shuffle(a, rnd) { for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(rnd() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; }
+  reset() { this.decks = {}; }
+  draw(key, src) {
+    const fill = a => { this.decks[key] = Picker.shuffle([...a], this.rnd); };
+    if (!this.decks[key] || !this.decks[key].length) fill(src);
+    let it = this.decks[key].pop();
+    if (it && it.p === this.last && src.length > 1) {
+      if (!this.decks[key].length) fill(src.filter(x => x.p !== this.last));
+      const other = this.decks[key].pop(); this.decks[key].unshift(it); it = other;
+    }
+    return it;
+  }
+  // groups: 優先する順に { key, list, every }。every は「何枚に1枚」、0は優先なし
+  next(items, groups = []) {
+    if (!items.length) return null;
+    let it = null;
+    for (const g of groups) this.n[g.key] = (this.n[g.key] || 0) + 1;
+    // 優先の写真は続けて2枚まで。ふつうのランダムを必ず混ぜる
+    if (this.streak < 2) for (const g of groups) {
+      if (!g.every || !g.list.length) continue;
+      // 候補が少ないときは、同じものばかりにならないよう間隔をあける
+      if (this.n[g.key] >= Math.max(g.every, Math.ceil(12 / g.list.length))) { this.n[g.key] = 0; it = this.draw(g.key, g.list); break; }
+    }
+    this.streak = it ? this.streak + 1 : 0;
+    it = it || this.draw('all', items);
+    this.last = it.p;
+    return it;
+  }
+}
+
+// 新しい一覧と前回の一覧を合わせる。failed: 読めなかったフォルダ（前回の分を残す）
+export function mergeIndex(old, found, failed, now) {
+  const prev = new Map((old ? old.items : []).map(i => [i.p, i]));
+  const wasFailed = old ? old.failed || [] : [];
+  const under = (p, dirs) => dirs.some(d => d === '' || p.startsWith(d + '/'));
+  const items = found.map(f => {
+    const o = prev.get(f.p);
+    if (o) return o;
+    return { p: f.p, k: f.k, m: f.m || 0, seen: old && !under(f.p, wasFailed) ? now : 0 };
+  });
+  if (failed.length) {
+    const have = new Set(found.map(f => f.p));
+    for (const o of prev.values()) if (!have.has(o.p) && under(o.p, failed)) items.push(o);
+  }
+  return { items, failed };
+}
+
+const ymd = (y, m, d) => { const t = new Date(y, m - 1, d); return t.getMonth() === m - 1 && t.getDate() === d ? y * 10000 + m * 100 + d : 0; };
+export function dateFromName(name) {
+  const m = /(?<!\d)((?:19|20)\d\d)([-_.]?)(0[1-9]|1[0-2])\2(0[1-9]|[12]\d|3[01])(?!\d)/.exec(name)
+    || /(?<!\d)((?:19|20)\d\d)()(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])\d{6}(?!\d)/.exec(name);
+  return m ? ymd(+m[1], +m[3], +m[4]) : 0;
+}
+// JPEG の撮影日（Exif DateTimeOriginal）
+export function exifDate(buf) {
+  try {
+    const v = new DataView(buf);
+    if (v.getUint16(0) !== 0xFFD8) return 0;
+    let p = 2;
+    while (p + 4 < v.byteLength) {
+      const mk = v.getUint16(p), len = v.getUint16(p + 2);
+      if ((mk & 0xFF00) !== 0xFF00 || mk === 0xFFDA) return 0;
+      if (mk === 0xFFE1 && v.getUint32(p + 4) === 0x45786966) {
+        const t = p + 10, le = v.getUint16(t) === 0x4949;
+        const find = (ifd, tag) => {
+          const n = v.getUint16(t + ifd, le);
+          for (let i = 0; i < n; i++) { const e = t + ifd + 2 + i * 12; if (v.getUint16(e, le) === tag) return v.getUint32(e + 8, le); }
+          return 0;
+        };
+        const ex = find(v.getUint32(t + 4, le), 0x8769);
+        const at = ex && find(ex, 0x9003);
+        if (!at) return 0;
+        let s = '';
+        for (let i = 0; i < 10; i++) s += String.fromCharCode(v.getUint8(t + at + i));
+        const m = /^(\d{4}):(\d\d):(\d\d)$/.exec(s);
+        return m ? ymd(+m[1], +m[2], +m[3]) : 0;
+      }
+      p += 2 + len;
+    }
+  } catch { /* 壊れた情報は日付なし */ }
+  return 0;
+}
+const W = '日月火水木金土';
+export const fmtTime = d => `${d.getHours()}:${String(d.getMinutes()).padStart(2, '0')}`;
+export const fmtDay = d => `${d.getMonth() + 1}月${d.getDate()}日（${W[d.getDay()]}）`;
+export const folderLabel = (root, p) => [root, ...p.split('/').slice(0, -1)].join(' / ');
+export const dateLabel = d => d ? `${Math.floor(d / 10000)}年${Math.floor(d / 100) % 100}月${d % 100}日` : '';
+export function agoLabel(d, now) {
+  if (!d) return '';
+  const y = Math.floor(d / 10000), m = Math.floor(d / 100) % 100, day = d % 100;
+  const days = Math.round((Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()) - Date.UTC(y, m - 1, day)) / 864e5);
+  if (days < 0) return '';
+  if (days === 0) return '今日';
+  const n = (now.getFullYear() - y) * 12 + now.getMonth() + 1 - m - (now.getDate() < day ? 1 : 0);
+  if (n < 1) return `${days}日前`;
+  return (n >= 12 ? `${Math.floor(n / 12)}年` : '') + (n % 12 ? `${n % 12}か月` : '') + '前';
+}
+// 写真の上の1行（撮影日と、何年前か）
+export function takenLabel(d, now, s) {
+  if (!d) return '';
+  const ago = s.onThisDay && isToday({ d }, now) ? `${now.getFullYear() - Math.floor(d / 10000)}年前の今日` : s.ago ? agoLabel(d, now) : '';
+  if (s.showDate) return '撮影 ' + dateLabel(d) + (ago ? `（${ago}）` : '');
+  return ago;
+}
+
+// 部屋の快適さ（温度18〜28℃・湿度40〜70%を目安にした簡単な判定）
+export function comfort(t, h) {
+  if (t >= 31 || (t >= 28 && h >= 70)) return { face: 2, text: '熱中症に注意' };
+  if (t > 28) return { face: 1, text: '暑い' };
+  if (t < 18) return { face: 1, text: '寒い' };
+  if (h < 40) return { face: 1, text: '乾燥ぎみ' };
+  if (h > 70) return { face: 1, text: 'じめじめ' };
+  return { face: 0, text: '快適' };
+}
+
+// 太陽と月（端末の中の計算だけ。日の出入りの誤差は数分以内が目安）
+const rad = Math.PI / 180, sin = x => Math.sin(x * rad), cos = x => Math.cos(x * rad), J2000 = Date.UTC(2000, 0, 1, 12);
+const mod = (a, n) => ((a % n) + n) % n;
+const sunLon = d => { const g = 357.529 + 0.98560028 * d; return 280.459 + 0.98564736 * d + 1.915 * sin(g) + 0.020 * sin(2 * g); };
+export function sunTimes(now, lat, lon) {
+  const noonLocal = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 12).getTime();
+  const at = sign => {
+    let t = noonLocal;
+    for (let i = 0; i < 5; i++) {
+      const d = (t - J2000) / 864e5, L = sunLon(d), e = 23.439 - 0.00000036 * d;
+      const ra = Math.atan2(cos(e) * sin(L), cos(L)) / rad, dec = Math.asin(sin(e) * sin(L)) / rad;
+      const cH = (sin(-0.833) - sin(lat) * sin(dec)) / (cos(lat) * cos(dec));
+      if (Math.abs(cH) > 1) return null;
+      const H = Math.acos(cH) / rad * sign, lst = mod(280.46061837 + 360.98564736629 * d + lon, 360);
+      t += (mod(ra + H - lst + 180, 360) - 180) / 360.98564736629 * 864e5;
+    }
+    return new Date(t);
+  };
+  return { rise: at(-1), set: at(1) };
+}
+function elong(ms) {
+  const d = (ms - J2000) / 864e5, M = 134.963 + 13.064993 * d, D = 297.850 + 12.190749 * d, Ms = 357.529 + 0.98560028 * d, F = 93.272 + 13.229350 * d;
+  const moon = 218.316 + 13.176396 * d + 6.289 * sin(M) + 1.274 * sin(2 * D - M) + 0.658 * sin(2 * D) + 0.214 * sin(2 * M) - 0.186 * sin(Ms) - 0.114 * sin(2 * F);
+  return mod(moon - sunLon(d), 360);
+}
+export function moon(now) {
+  const e = elong(now.getTime()); let t = now.getTime() - e / 12.19 * 864e5;
+  for (let i = 0; i < 5; i++) t -= (mod(elong(t) + 180, 360) - 180) / 12.19 * 864e5;
+  const near = a => Math.abs(mod(e - a + 180, 360) - 180) < 6.1;
+  const age = (now.getTime() - t) / 864e5;
+  return { phase: e / 360, age, name: near(0) ? '新月' : near(90) ? '上弦の月' : near(180) ? '満月' : near(270) ? '下弦の月' : `月齢 ${age.toFixed(1)}` };
+}
+
+// 温湿度の受け取り口として許すのは GAS のウェブアプリだけ
+export const okFeedUrl = u => /^https:\/\/script\.google\.com\/(a\/macros\/[\w.-]+|macros)\/s\/[\w-]+\/exec$/.test(u);
+export function cleanReading(o) {
+  const t = o && o.t, h = o && o.h, at = o && o.at;
+  return [t, h, at].every(Number.isFinite) && t > -50 && t < 80 && h >= 0 && h <= 100 ? { t, h, at } : null;
+}

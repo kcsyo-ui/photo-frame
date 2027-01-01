@@ -1,0 +1,466 @@
+import { kindOf, skipDir, cleanSettings, inSchedule, isRecent, isToday, isSeason, Picker, mergeIndex, dateFromName, exifDate, takenLabel, comfort, sunTimes, moon, okFeedUrl, cleanReading, fmtTime, fmtDay, folderLabel } from './logic.js';
+import { Clock } from './clock.js';
+
+const VERSION = '1.1';
+const $ = id => document.getElementById(id);
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const READ_TIMEOUT = 60000, RESCAN_MS = 3 * 3600e3, RETRY_MS = 60000, PRELOAD_MAX = 150 * 1048576, HIST_MAX = 51;
+
+/* ---- 保存（このChromebookの中だけ） ---- */
+const db = new Promise((ok, ng) => {
+  const r = indexedDB.open('photo-frame', 1);
+  r.onupgradeneeded = () => r.result.createObjectStore('kv');
+  r.onsuccess = () => ok(r.result); r.onerror = () => ng(r.error);
+});
+const kv = async (mode, f) => { const d = await db; return new Promise((ok, ng) => { const t = d.transaction('kv', mode), q = f(t.objectStore('kv')); t.oncomplete = () => ok(q.result); t.onerror = t.onabort = () => ng(t.error); }); };
+const load = k => kv('readonly', s => s.get(k));
+const save = (k, v) => kv('readwrite', s => s.put(v, k));
+
+let S; try { S = cleanSettings(JSON.parse(localStorage.getItem('settings') || 'null')); } catch { S = cleanSettings(null); }
+
+/* ---- 状態 ---- */
+let root = null, allowed = false, index = null, partial = null;
+let scanning = false, scanGen = 0, lastScan = 0, unsupported = 0;
+let failRun = 0, netDownUntil = 0, override = null, paused = false;
+// 再生の履歴。cur=表示中の位置、goal=次に出したい位置（hist.length なら新しい1枚）
+let hist = [], cur = -1, goal = 0, tapAt = 0, auto = false;
+let current = null, dirCache = new Map();
+const bad = new Set(), picker = new Picker();
+
+const withTimeout = (p, ms = READ_TIMEOUT) => { let t; return Promise.race([p, new Promise((_, ng) => { t = setTimeout(() => ng(new Error('timeout')), ms); })]).finally(() => clearTimeout(t)); };
+
+/* ---- 写真の一覧づくり ---- */
+async function walk(dir, path, out, failed, gen) {
+  const subs = [];
+  try {
+    const it = dir.entries();
+    for (;;) {
+      const r = await withTimeout(it.next());
+      if (r.done) break;
+      if (gen !== scanGen) return;
+      const [name, h] = r.value, p = path ? path + '/' + name : name;
+      if (h.kind === 'directory') { if (S.sub && !skipDir(name)) subs.push([h, p]); continue; }
+      const k = kindOf(name);
+      if (k === 'x') out.x++; else if (k) out.items.push({ p, k });
+    }
+  } catch { failed.push(path); }
+  for (const [h, p] of subs) { if (gen !== scanGen) return; await walk(h, p, out, failed, gen); }
+}
+async function scan() {
+  if (!root || !allowed || scanning) return;
+  scanning = true; const gen = scanGen;
+  const out = { items: [], x: 0 }, failed = [];
+  if (!index) partial = out.items;
+  try {
+    await walk(root, '', out, failed, gen);
+    if (gen !== scanGen) return;
+    lastScan = Date.now();
+    // 接続切れで空に見えたときは、前の一覧を消さない
+    if (failed.includes('') || (!out.items.length && index && index.items.length)) { goDown(); return; }
+    unsupported = out.x;
+    index = mergeIndex(index, out.items, failed, Date.now());
+    partial = null; picker.reset(); groupAt = 0;
+    await save('index', index);
+    readDates(gen);
+  } finally { scanning = false; if (gen === scanGen) partial = null; else setTimeout(scan, 0); status(); }
+}
+// 更新日時と撮影日は1件ずつ読む必要があるので、再生しながら裏で少しずつ
+let dating = 0, datingLeft = 0;
+async function readInfo(it) {
+  if (it.d === undefined) { const d = dateFromName(it.p.split('/').pop()); if (d || it.k === 'v' || !/\.jpe?g$/i.test(it.p)) it.d = d; }
+  const f = await openFile(it.p);
+  if (it.d === undefined) it.d = exifDate(await withTimeout(f.slice(0, 65536).arrayBuffer()));
+  it.m = f.lastModified || 1;
+}
+async function readDates(gen) {
+  if (dating === gen + 1) return; dating = gen + 1;
+  const todo = Picker.shuffle(index.items.filter(i => !i.m || i.d === undefined), Math.random), mine = index; let n = 0;
+  const worker = async () => {
+    while (todo.length && gen === scanGen && !(Date.now() < netDownUntil)) {
+      const it = todo.pop(); datingLeft = todo.length;
+      try { await readInfo(it); } catch { /* 次の探し直しで再挑戦 */ }
+      if (++n % 500 === 0 && index === mine) { groupAt = 0; await save('index', index); status(); }
+    }
+  };
+  try { await Promise.all([worker(), worker()]); if (gen === scanGen) { groupAt = 0; await save('index', index); } } finally { if (dating === gen + 1) dating = 0; datingLeft = 0; status(); }
+}
+// 優先して出す写真のグループ（10分ごと、または日付が変わったら作り直す）
+let groups = [], groupAt = 0, groupDay = 0;
+function getGroups() {
+  const now = new Date(), t = now.getTime();
+  if (t - groupAt > 600e3 || groupDay !== now.getDate()) {
+    const a = index ? index.items : [], g = (key, on, every, f) => ({ key, every, list: on ? a.filter(f) : [] });
+    groups = [g('today', S.onThisDay, 3, i => isToday(i, now)), g('recent', S.recentEvery > 0, S.recentEvery, i => isRecent(i, t, S.recentDays)), g('season', S.season, 3, i => isSeason(i, now))];
+    groupAt = t; groupDay = now.getDate(); for (const k of ['today', 'recent', 'season']) delete picker.decks[k];
+  }
+  return groups;
+}
+
+/* ---- ファイルを開く（読み取りだけ） ---- */
+async function openFile(path) {
+  const parts = path.split('/'), name = parts.pop(); let d = root, key = '';
+  for (const s of parts) {
+    key += '/' + s;
+    let n = dirCache.get(key);
+    if (!n) { n = await withTimeout(d.getDirectoryHandle(s)); dirCache.set(key, n); }
+    d = n;
+  }
+  return withTimeout((await withTimeout(d.getFileHandle(name))).getFile());
+}
+const readable = async f => { try { await withTimeout(f.slice(0, 1024).arrayBuffer(), 15000); return true; } catch { return false; } };
+
+async function prepare(it) {
+  const f = await openFile(it.p);
+  let blob = f, el, ok, date = dateFromName(it.p.split('/').pop());
+  if (it.k === 'v' && S.preload && f.size <= PRELOAD_MAX) blob = new Blob([await withTimeout(f.arrayBuffer())], { type: f.type });
+  const url = URL.createObjectURL(blob);
+  try {
+    if (it.k === 'i') {
+      el = new Image(); el.src = url;
+      if (/\.jpe?g$/i.test(it.p)) date = exifDate(await withTimeout(f.slice(0, 65536).arrayBuffer())) || date;
+      ok = withTimeout(el.decode());
+    } else {
+      el = document.createElement('video'); el.muted = !S.sound; el.playsInline = true; el.preload = 'auto';
+      ok = withTimeout(new Promise((y, n) => { el.onloadeddata = y; el.onerror = () => n(new Error('decode')); }));
+      el.src = url;
+      ok = ok.then(() => { if (!el.videoWidth) throw new Error('no picture'); });
+    }
+    await ok;
+  } catch (e) {
+    drop({ el, url });
+    if (e.message !== 'timeout' && await readable(f)) { e.format = true; }
+    throw e;
+  }
+  return { it, el, url, date };
+}
+function drop(m) {
+  if (!m) return;
+  if (m.el instanceof HTMLVideoElement) { m.el.onerror = null; m.el.pause(); m.el.removeAttribute('src'); m.el.load(); }
+  if (m.el) m.el.remove();
+  URL.revokeObjectURL(m.url);
+}
+// つながらない間は時計にして、1分後につなぎ直し＋探し直しをする
+function goDown() { failRun = 0; netDownUntil = Date.now() + RETRY_MS; lastScan = 0; dirCache.clear(); }
+async function rootAlive() { try { return !(await withTimeout(root.entries().next(), 20000)).done; } catch { return false; } }
+// 開けなかったとき。続けてよければ true、つながらなければ false
+async function handleFail(it, e) {
+  if (e.format) { bad.add(it.p); status(); return true; }
+  dirCache.clear();
+  if (!await rootAlive()) { goDown(); return false; }
+  if (e.name === 'NotFoundError') { if (index) index.items = index.items.filter(x => x !== it); picker.reset(); groupAt = 0; return true; }  // 消された写真
+  if (++failRun >= 3) { goDown(); return false; }
+  return true;
+}
+async function getNext(alive) {
+  for (let tries = 0; tries < 30 && alive(); tries++) {
+    const pool = index ? index.items : partial || [];
+    const it = picker.next(pool, index ? getGroups() : []);
+    if (!it) return null;
+    if (bad.has(it.p)) continue;
+    try { const m = await prepare(it); failRun = 0; return m; }
+    catch (e) { if (!await handleFail(it, e)) return null; }
+  }
+  return null;
+}
+
+/* ---- 表示 ---- */
+function show(m) {
+  const old = current; current = m;
+  m.el.className = 'slide ' + S.fit;
+  $('stage').append(m.el);
+  requestAnimationFrame(() => requestAnimationFrame(() => m.el.classList.add('on')));
+  if (old) { if (old.el.pause) old.el.pause(); old.el.classList.remove('on'); setTimeout(() => drop(old), 900); }
+  labels(); tick();
+}
+function labels() {
+  const m = current, put = (id, on, t) => { $(id).textContent = t; $(id).hidden = !on || !t; };
+  put('folder', S.showFolder && m, m ? folderLabel(root.name, m.it.p) : '');
+  put('taken', m, m ? takenLabel(m.date, new Date(), S) : '');
+  const r = reading();
+  put('room', m && S.tempPlay && feed, r ? `室温 ${r.t}℃　湿度 ${r.h}%` : '');
+  $('path').textContent = m ? folderLabel(root.name, m.it.p) + ' / ' + m.it.p.split('/').pop() : '';
+}
+function clear() { drop(current); current = null; $('stage').replaceChildren(); labels(); }
+const clock = new Clock($('cbox'));
+let skyAt = '', sky = null;
+function getSky(d) {
+  const k = [d.getHours(), d.getDate(), S.lat, S.lon].join();
+  if (k !== skyAt) { const s = sunTimes(d, S.lat, S.lon), f = x => x ? fmtTime(x) : '--'; sky = { ...moon(d), rise: f(s.rise), set: f(s.set) }; skyAt = k; }
+  return sky;
+}
+let wasClock = false;
+function tick() {
+  const d = new Date(), on = !$('clock').hidden;
+  $('now').textContent = `${fmtDay(d)} ${fmtTime(d)}`; $('now').hidden = !S.showNow || !current;
+  if (on) {
+    const r = feed && S.tempClock ? reading() : null;
+    clock.render({ style: S.clockStyle, dim: S.clockDim, now: d, temp: r, comfort: r && S.comfort && r.raw ? comfort(r.raw.t, r.raw.h) : null, sky: S.sky ? getSky(d) : null }, wasClock);
+    // 焼き付き防止：1分ごとに少しずつ位置をずらす
+    const m = d.getHours() * 60 + d.getMinutes();
+    $('cbox').style.transform = `translate(${(m * 7 % 25) - 12}px, ${(m * 11 % 17) - 8}px)`;
+  }
+  wasClock = on;
+}
+
+/* ---- 温湿度（自分のGASから受け取るだけ） ---- */
+let feed = null, room = null, feedErr = '';
+function reading() {
+  const ok = room && Math.abs(Date.now() - room.at) < 30 * 60e3;   // 古い値は出さない
+  return ok ? { t: room.t.toFixed(1), h: String(Math.round(room.h)), raw: room } : { t: '--', h: '--', raw: null };
+}
+async function fetchRoom() {
+  if (!feed) return false;
+  try {
+    const r = await withTimeout(fetch(feed.url, { method: 'POST', body: JSON.stringify({ key: feed.key }), credentials: 'omit', referrerPolicy: 'no-referrer', cache: 'no-store' }), 30000);
+    const o = JSON.parse((await withTimeout(r.text(), 30000)).slice(0, 2000));
+    if (!o.ok) { feedErr = o.error === 'key' ? '合言葉が違います' : 'まだ温湿度を読めていません（GASの setup を実行してください）'; return false; }
+    const v = cleanReading(o); if (!v) { feedErr = '温湿度の値が正しくありません'; return false; }
+    room = v; feedErr = Date.now() - v.at > 30 * 60e3 ? '値が30分以上古いままです' : ''; labels(); tick(); return true;
+  } catch { feedErr = 'GASにつながりません。URLと、デプロイの「アクセスできるユーザー：全員」を確かめてください'; return false; }
+}
+
+function wantPlay() {
+  const sch = inSchedule(new Date(), S);
+  if (override && override.sch !== sch) override = null;   // 次の切り替え時刻で通常に戻る
+  return override ? override.play : sch;
+}
+const canPlay = () => root && allowed && Date.now() >= netDownUntil && (index || partial);
+function clockMsg() {
+  if (!root) return '画面を押して「設定」から、写真のフォルダを選んでください';
+  if (!allowed) return '画面を押すと、写真のフォルダにつなぎ直します';
+  if (!wantPlay()) return '';
+  if (Date.now() < netDownUntil) return 'LANDISKにつながりません。1分ごとに自動でつなぎ直します';
+  if (scanning) return '写真を探しています…';
+  return index && index.items.every(i => bad.has(i.p)) ? 'このフォルダには、映せる写真・動画がありません' : '写真を読み込んでいます…';
+}
+function showClock(on) {
+  const was = !$('clock').hidden, msg = on ? clockMsg() : '';
+  $('clock').hidden = !on; $('msg').textContent = msg; $('msg').hidden = !msg; $('clock').classList.toggle('hasmsg', !!msg);
+  document.body.dataset.mode = on ? 'clock' : 'play';
+  if (on && !was) { wasClock = false; tick(); }
+}
+
+async function loop() {
+  let ahead = null, gen = -1;   // ahead: 裏で用意している「次の新しい1枚」
+  const discard = () => { if (ahead) ahead.then(m => m && drop(m)); ahead = null; };
+  const settled = () => performance.now() - tapAt > 400;   // 続けてタップしている間は待つ
+  for (;;) {
+    try {
+      if (gen !== scanGen) { discard(); gen = scanGen; hist = []; cur = -1; goal = 0; }
+      if (!wantPlay() || !canPlay()) { discard(); clear(); paused = false; cur = -1; goal = hist.length; showClock(true); await sleep(500); continue; }
+      const g = gen, alive = () => wantPlay() && canPlay() && g === scanGen;
+      const startAhead = () => { if (!ahead) ahead = getNext(alive).catch(() => null); };
+      if (!current) showClock(true);
+      const want = goal, isNew = want >= hist.length, it = isNew ? null : hist[want];
+      let m = null, err = null, done = false, p;
+      if (isNew) { startAhead(); p = ahead; } else p = prepare(it);
+      p.then(x => { m = x; }, e => { err = e; }).finally(() => { done = true; });
+      while (!done && alive() && goal === want) await sleep(50);
+      if (!alive() || goal !== want) {
+        if (!isNew) p.then(x => drop(x), () => {});
+        if (alive() && goal === cur && current) await hold(alive, settled);
+        continue;
+      }
+      if (isNew) {
+        ahead = null;
+        if (!m) { if (current && !(index || partial).length) clear(); await sleep(1000); continue; }
+        hist.push(m.it); if (hist.length > HIST_MAX) hist.shift();
+        goal = hist.length - 1;
+      } else if (err) {
+        // 消された・開けないものは履歴から外して、同じ向きの隣へ
+        hist.splice(want, 1); if (want < cur) { cur--; goal = Math.max(0, want - 1); } else goal = want;
+        await handleFail(it, err); if (goal === cur && current) await hold(alive, settled); continue;
+      }
+      cur = goal; auto = false; show(m); showClock(false); left = null; startAhead();
+      await hold(alive, settled);
+    } catch (e) { console.error(e); await sleep(1000); }
+  }
+}
+// 今の1枚を、決めた秒数だけ出しておく
+let left = null;
+async function hold(alive, settled) {
+  const m = current, v = m.it.k === 'v' ? m.el : null;
+  if (!left) {
+    left = { ms: (v ? S.videoSec : S.photoSec) * 1000, wait: 20000, started: !v, ended: false };
+    const q = left;
+    if (v) {
+      v.onended = v.onerror = () => { q.ended = true; };
+      v.onplaying = () => { q.started = true; };
+      v.play().catch(() => { v.muted = true; v.play().catch(e => { if (e.name !== 'AbortError') q.ended = true; }); });
+    }
+  }
+  const q = left; let t = performance.now(), wasPaused = false;
+  while (alive()) {
+    if (goal !== cur) { if (settled()) return; }
+    else if (q.ended || q.ms <= 0 || q.wait <= 0) { goal = cur + 1; auto = true; return; }
+    await sleep(50);
+    const n = performance.now(), dt = n - t; t = n;
+    if (paused !== wasPaused) { wasPaused = paused; if (v) paused ? v.pause() : v.play().catch(() => {}); }
+    if (paused) continue;
+    if (q.started) q.ms -= dt; else q.wait -= dt;
+  }
+}
+let toastTimer;
+function step(n) {
+  if (!current) return;
+  const from = auto ? cur : goal;   // 自動で次へ移る途中なら、今見えている写真から数える
+  const g = Math.min(hist.length, Math.max(0, from + n)), same = g === from; goal = g; auto = false; tapAt = performance.now();
+  const back = hist.length - 1 - goal;
+  $('toast').textContent = same && n < 0 ? 'これより前はありません' : back > 0 ? `${back}枚前` : back === 0 ? '最新' : '次へ';
+  $('toast').hidden = false; clearTimeout(toastTimer); toastTimer = setTimeout(() => { $('toast').hidden = true; }, 1400);
+}
+
+/* ---- 画面を消さない ---- */
+let lock = null;
+async function keepOn() {
+  if (document.visibilityState !== 'visible' || (lock && !lock.released) || !navigator.wakeLock) return;
+  try { lock = await navigator.wakeLock.request('screen'); } catch { lock = null; }
+}
+document.addEventListener('visibilitychange', keepOn);
+
+/* ---- フォルダの許可 ---- */
+async function checkAllowed(ask) {
+  if (!root) return false;
+  const o = { mode: 'read' };
+  let st = await root.queryPermission(o);
+  if (st !== 'granted' && ask) st = await root.requestPermission(o);
+  const was = allowed; allowed = st === 'granted';
+  if (allowed && !was) { netDownUntil = 0; scan(); }
+  return allowed;
+}
+async function chooseFolder() {
+  if (!window.showDirectoryPicker) { $('st').textContent = 'このブラウザではフォルダを選べません。ChromebookのChromeで開いてください。'; return; }
+  let h; try { h = await showDirectoryPicker({ mode: 'read', id: 'photos' }); } catch (e) { if (e.name !== 'AbortError') $('st').textContent = 'フォルダを開けませんでした（' + e.name + '）'; return; }
+  root = h; allowed = true;
+  restart(); await save('dir', h); status();
+}
+function restart() {
+  scanGen++; index = null; partial = null; bad.clear(); dirCache.clear(); picker.reset(); groupAt = 0; netDownUntil = 0;
+  save('index', null).catch(() => {}); if (!scanning) scan();
+}
+
+/* ---- 操作バー ---- */
+let barTimer;
+const bar = on => { $('bar').hidden = !on; document.body.classList.toggle('active', on); clearTimeout(barTimer); if (on) { barLabels(); barTimer = setTimeout(() => bar(false), 6000); } };
+function barLabels() {
+  $('bPause').textContent = paused ? '再生を続ける' : '一時停止';
+  $('bPause').disabled = $('bPrev').disabled = $('bNext').disabled = !current;
+  $('bMode').textContent = wantPlay() ? '時計にする' : '今だけ再生';
+}
+$('screen').addEventListener('click', async e => {
+  if (root && !allowed) { try { if (await checkAllowed(true)) return; } catch { /* 下のバーを出す */ } }
+  // 再生中は、左3分の1で戻る・右3分の1で進む・中央で操作バー
+  if (current && $('clock').hidden) { const x = e.clientX / innerWidth; if (x < 1 / 3) { step(-1); return; } if (x > 2 / 3) { step(1); return; } }
+  bar($('bar').hidden);
+});
+$('bPause').onclick = () => { paused = !paused; bar(true); };
+$('bPrev').onclick = () => { step(-1); bar(true); };
+$('bNext').onclick = () => { paused = false; step(1); bar(true); };
+$('bMode').onclick = () => { const p = !wantPlay(); paused = false; override = { play: p, sch: inSchedule(new Date(), S) }; bar(true); };
+$('bFull').onclick = () => { document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen().catch(() => {}); bar(true); };
+$('bSet').onclick = () => { bar(false); fill(); status(); $('test').textContent = ''; $('roomSt').textContent = feed ? '登録済み' : '未登録'; $('dlg').showModal(); };
+document.addEventListener('keydown', e => {
+  if ($('dlg').open) return;
+  if (e.key === 'ArrowRight') step(1);
+  else if (e.key === 'ArrowLeft') step(-1);
+  else if (e.key === ' ' && e.target === document.body) { e.preventDefault(); paused = !paused; bar(true); }
+});
+
+/* ---- 設定画面 ---- */
+const F = $('form');
+const CHECKS = ['sub', 'sound', 'preload', 'showFolder', 'showNow', 'showDate', 'ago', 'onThisDay', 'season', 'comfort', 'sky', 'tempPlay', 'tempClock'], VALS = ['photoSec', 'videoSec', 'fit', 'recentDays', 'recentEvery', 'clockDim', 'clockStyle', 'lat', 'lon'];
+for (const k of ['weekday', 'weekend']) for (let i = 0; i < 3; i++) {
+  const d = document.createElement('div'); d.className = 'range';
+  const mk = j => { const x = document.createElement('input'); x.type = 'time'; x.name = `${k}${i}${j}`; x.setAttribute('aria-label', `${k === 'weekday' ? '平日' : '土日'} ${i + 1}つ目の${j ? '終わり' : '始まり'}`); return x; };
+  const c = document.createElement('button'); c.type = 'button'; c.textContent = '消す';
+  const a = mk(0), b = mk(1); c.onclick = () => { a.value = b.value = ''; };
+  d.append(a, '〜', b, c); $(k).append(d);
+}
+function fill() {
+  for (const k of CHECKS) F.elements[k].checked = S[k];
+  for (const k of VALS) F.elements[k].value = S[k];
+  for (const k of ['weekday', 'weekend']) S[k].forEach((r, i) => { F.elements[`${k}${i}0`].value = r[0]; F.elements[`${k}${i}1`].value = r[1]; });
+  $('err').textContent = '';
+}
+F.addEventListener('submit', e => {
+  e.preventDefault();
+  const o = {};
+  for (const k of CHECKS) o[k] = F.elements[k].checked;
+  for (const k of VALS) o[k] = F.elements[k].value;
+  for (const k of ['weekday', 'weekend']) {
+    o[k] = [0, 1, 2].map(i => [F.elements[`${k}${i}0`].value, F.elements[`${k}${i}1`].value]);
+    if (o[k].some(r => !r[0] !== !r[1])) { $('err').textContent = '再生時刻は、始まりと終わりの両方を入れてください'; return; }
+  }
+  const sub = S.sub, was = JSON.stringify([S.weekday, S.weekend]); S = cleanSettings(o);
+  localStorage.setItem('settings', JSON.stringify(S));
+  groupAt = 0; if (was !== JSON.stringify([S.weekday, S.weekend])) override = null; look();
+  if (S.sub !== sub && root) restart();
+  $('dlg').close();
+});
+$('bCancel').onclick = () => $('dlg').close();
+$('bDir').onclick = chooseFolder;
+$('bScan').onclick = async () => { if (await checkAllowed(true).catch(() => false)) { netDownUntil = 0; bad.clear(); dirCache.clear(); scan(); status(); } };
+function look() { document.body.dataset.dim = S.clockDim; wasClock = false; if (current) current.el.className = `slide ${S.fit} on`; labels(); tick(); }
+function status() {
+  $('dir').textContent = root ? root.name : '未選択';
+  const it = index ? index.items : partial;
+  const p = [];
+  if (it) { const v = it.filter(i => i.k === 'v').length; p.push(`写真 ${it.length - v}枚・動画 ${v}本`); }
+  if (index) p.push(...getGroups().filter(g => g.list.length).map(g => ({ today: '今日の思い出', recent: '最近のもの', season: '季節のもの' })[g.key] + ` ${g.list.length}件`));
+  if (scanning) p.push('探しています…'); else if (dating) p.push(`撮影日を確認中（あと${datingLeft}件）`);
+  if (unsupported) p.push(`映せない形式（HEICなど） ${unsupported}件`);
+  if (bad.size) p.push(`開けなかったもの ${bad.size}件`);
+  if (root && !allowed) p.push('フォルダの許可が必要です（「探し直す」を押す）');
+  $('st').textContent = p.join('／');
+}
+$('bTest').onclick = async () => {
+  const T = $('test'), L = [], say = s => { L.push(s); T.textContent = L.join('\n'); };
+  if (!await checkAllowed(true).catch(() => false)) { T.textContent = '先にフォルダを選んでください'; return; }
+  T.textContent = '確認中…（1分ほどかかることがあります）'; $('bTest').disabled = true;
+  try {
+    let t = performance.now(), n = 0;
+    for await (const _ of root.entries()) { if (++n >= 200) break; }
+    say(`フォルダを開く：${((performance.now() - t) / 1000).toFixed(1)}秒（${n}件まで確認）`);
+    const items = index ? index.items : [...(partial || [])];
+    const ph = Picker.shuffle(items.filter(i => i.k === 'i'), Math.random).slice(0, 3);
+    let sum = 0, c = 0;
+    for (const i of ph) { t = performance.now(); try { drop(await prepare(i)); sum += performance.now() - t; c++; } catch { say('写真を1枚、開けませんでした'); } }
+    if (c) { const s = sum / c / 1000; say(`写真を開く：平均 ${s.toFixed(1)}秒 → ${s < S.photoSec * 0.7 ? '問題ありません' : '遅めです。写真の秒数を長くしてください'}`); }
+    const vs = Picker.shuffle(items.filter(i => i.k === 'v'), Math.random)[0];
+    if (vs) {
+      const f = await openFile(vs.p), size = Math.min(f.size, 30 * 1048576); t = performance.now();
+      await withTimeout(f.slice(0, size).arrayBuffer());
+      const mb = size * 8 / 1e6 / ((performance.now() - t) / 1000);
+      say(`動画の読み込み：${mb.toFixed(0)} Mbps → ${mb > 40 ? '問題ありません' : mb > 15 ? 'フルHDなら大丈夫、4Kは止まるかもしれません' : '遅めです。「先に読み込む」をオンにしてください'}`);
+    }
+    if (!items.length) say('写真がまだ見つかっていません。少し待ってからもう一度押してください');
+  } catch (e) { say('読めませんでした（' + e.name + '）。「ファイル」アプリでLANDISKが開けるか確かめてください'); }
+  $('bTest').disabled = false;
+};
+
+$('bRoom').onclick = async () => {
+  const url = $('feedUrl').value.trim(), key = $('feedKey').value.trim(), T = $('roomSt');
+  if (url || key) {
+    if (!okFeedUrl(url)) { T.textContent = 'URLは https://script.google.com/ で始まり /exec で終わるものを入れてください'; return; }
+    if (!/^[\w-]{20,100}$/.test(key)) { T.textContent = '合言葉は、GASのログに出た pfs_ で始まる文字を入れてください'; return; }
+  } else if (!feed) { T.textContent = 'URLと合言葉を入れてください'; return; }
+  const old = feed; if (url) feed = { url, key };
+  T.textContent = '確認中…'; $('bRoom').disabled = true;
+  const ok = await fetchRoom(); $('bRoom').disabled = false;
+  if (!ok) { T.textContent = feedErr; feed = old; return; }
+  if (url) { await save('feed', feed); $('feedUrl').value = $('feedKey').value = ''; }
+  T.textContent = `登録済み：室温 ${room.t.toFixed(1)}℃　湿度 ${Math.round(room.h)}%` + (feedErr ? `（${feedErr}）` : '');
+};
+$('bRoomDel').onclick = async () => { feed = room = null; await save('feed', null); $('roomSt').textContent = '登録を消しました'; look(); };
+
+/* ---- 開始 ---- */
+$('ver').textContent = 'Ver ' + VERSION;
+look(); setInterval(() => { tick(); if (current && new Date().getSeconds() === 0) labels(); }, 1000); setInterval(keepOn, 30000); keepOn();
+setInterval(() => { if ($('dlg').open) status(); if (allowed && !scanning && Date.now() >= netDownUntil && Date.now() - lastScan > RESCAN_MS) scan(); }, 2000);
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+setInterval(fetchRoom, 5 * 60e3);
+try { feed = await load('feed') || null; fetchRoom(); } catch (e) { console.error(e); }
+loop();
+try { root = await load('dir') || null; index = await load('index') || null; if (root) await checkAllowed(false); } catch (e) { console.error(e); }
+status();
