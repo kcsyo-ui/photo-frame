@@ -1,5 +1,5 @@
 // アプリ本体だけを保存する（写真・動画は保存しない）。つながるときは新しい版を優先
-const C = 'photo-frame-1.2', FILES = ['./', 'index.html', 'style.css', 'app.js', 'logic.js', 'clock.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png'];
+const C = 'photo-frame-1.4', FILES = ['./', 'index.html', 'style.css', 'app.js', 'logic.js', 'clock.js', 'places.js', 'places.json', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png'];
 const URLS = new Set(FILES.map(f => new URL(f, self.registration.scope).href));
 self.addEventListener('install', e => { self.skipWaiting(); e.waitUntil(caches.open(C).then(c => c.addAll(FILES))); });
 self.addEventListener('activate', e => e.waitUntil(caches.keys().then(k => Promise.all(k.filter(x => x.startsWith('photo-frame-') && x !== C).map(x => caches.delete(x)))).then(() => self.clients.claim())));

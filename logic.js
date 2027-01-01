@@ -11,11 +11,11 @@ export const DEFAULTS = {
   // 0=日 1=月 … 6=土 7=祝
   week: [WE, WD5, WD5, WD5, WD5, WD5, WE, WE], fx: 'auto', zoom: true,
   showFolder: true, showNow: true, showDate: true, clockDim: 'mid', clockStyle: 'A',
-  ago: true, onThisDay: true, season: true, comfort: true, sky: true, tempPlay: true, tempClock: true, lat: 35.47, lon: 133.05
+  title: true, place: true, ago: true, onThisDay: true, season: true, comfort: true, sky: true, tempPlay: true, tempClock: true, lat: 35.47, lon: 133.05
 };
 
 export function kindOf(name) {
-  if (name.startsWith('.')) return null;
+  if (/^(\.|QR_)/i.test(name)) return null;   // QR_：位置のQRコードを写した写真は出さない
   const i = name.lastIndexOf('.');
   if (i < 0) return null;
   const e = name.slice(i + 1).toLowerCase();
@@ -44,7 +44,7 @@ export function cleanSettings(o) {
     week: d.week.map((def, i) => ranges(from(i), def)), fx: one('fx', ['auto', 'fade', 'black', 'grow', 'slide']), zoom: b('zoom'),
     showFolder: b('showFolder'), showNow: b('showNow'), showDate: b('showDate'),
     clockDim: one('clockDim', ['high', 'mid', 'low']), clockStyle: one('clockStyle', ['A', 'B', 'C']),
-    ago: b('ago'), onThisDay: b('onThisDay'), season: b('season'), comfort: b('comfort'), sky: b('sky'), tempPlay: b('tempPlay'), tempClock: b('tempClock'),
+    title: b('title'), place: b('place'), ago: b('ago'), onThisDay: b('onThisDay'), season: b('season'), comfort: b('comfort'), sky: b('sky'), tempPlay: b('tempPlay'), tempClock: b('tempClock'),
     lat: dec('lat', -65, 65), lon: dec('lon', -180, 180)
   };
 }
@@ -156,39 +156,66 @@ export function dateFromName(name) {
     || /(?<!\d)((?:19|20)\d\d)()(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])\d{6}(?!\d)/.exec(name);
   return m ? ymd(+m[1], +m[3], +m[4]) : 0;
 }
-// JPEG の撮影日（Exif DateTimeOriginal）
-export function exifDate(buf) {
+// JPEG の撮影日（Exif DateTimeOriginal）・位置（GPS）・ひとこと（XPTitle）。分からないものは d=0、gps=null、title=''
+export function exifInfo(buf) {
+  const out = { d: 0, gps: null, title: '' };
   try {
     const v = new DataView(buf);
-    if (v.getUint16(0) !== 0xFFD8) return 0;
+    if (v.getUint16(0) !== 0xFFD8) return out;
     let p = 2;
     while (p + 4 < v.byteLength) {
       const mk = v.getUint16(p), len = v.getUint16(p + 2);
-      if ((mk & 0xFF00) !== 0xFF00 || mk === 0xFFDA) return 0;
+      if ((mk & 0xFF00) !== 0xFF00 || mk === 0xFFDA) return out;
       if (mk === 0xFFE1 && v.getUint32(p + 4) === 0x45786966) {
         const t = p + 10, le = v.getUint16(t) === 0x4949;
-        const find = (ifd, tag) => {
-          const n = v.getUint16(t + ifd, le);
-          for (let i = 0; i < n; i++) { const e = t + ifd + 2 + i * 12; if (v.getUint16(e, le) === tag) return v.getUint32(e + 8, le); }
+        const find = (ifd, tag) => {   // 項目の場所（なければ 0）
+          const n = Math.min(v.getUint16(t + ifd, le), 500);
+          for (let i = 0; i < n; i++) { const e = t + ifd + 2 + i * 12; if (v.getUint16(e, le) === tag) return e; }
           return 0;
         };
-        const ex = find(v.getUint32(t + 4, le), 0x8769);
-        const at = ex && find(ex, 0x9003);
-        if (!at) return 0;
-        let s = '';
-        for (let i = 0; i < 10; i++) s += String.fromCharCode(v.getUint8(t + at + i));
-        const m = /^(\d{4}):(\d\d):(\d\d)$/.exec(s);
-        return m ? ymd(+m[1], +m[2], +m[3]) : 0;
+        const val = e => e ? v.getUint32(e + 8, le) : 0, i0 = v.getUint32(t + 4, le);
+        try {
+          const ex = val(find(i0, 0x8769)), at = ex && val(find(ex, 0x9003));
+          if (at) {
+            let s = '';
+            for (let i = 0; i < 10; i++) s += String.fromCharCode(v.getUint8(t + at + i));
+            const m = /^(\d{4}):(\d\d):(\d\d)$/.exec(s);
+            if (m) out.d = ymd(+m[1], +m[2], +m[3]);
+          }
+        } catch { /* 日付なし */ }
+        try {
+          const g = val(find(i0, 0x8825));
+          if (g) {
+            const deg = (ref, tag, neg, max) => {
+              const r = find(g, ref), e = find(g, tag);
+              if (!r || !e || v.getUint16(e + 2, le) !== 5 || v.getUint32(e + 4, le) !== 3) return NaN;
+              const o = t + val(e), q = k => { const d = v.getUint32(o + k * 8 + 4, le), n = v.getUint32(o + k * 8, le); return d ? n / d : n ? NaN : 0; };
+              const x = (q(0) + q(1) / 60 + q(2) / 3600) * (String.fromCharCode(v.getUint8(r + 8)) === neg ? -1 : 1);
+              return Math.abs(x) <= max ? x : NaN;
+            };
+            const lat = deg(1, 2, 'S', 90), lon = deg(3, 4, 'W', 180);
+            if (Number.isFinite(lat) && Number.isFinite(lon) && (lat || lon)) out.gps = [lat, lon];
+          }
+        } catch { /* 位置なし */ }
+        try {
+          const e = find(i0, 0x9C9B), n = e ? Math.min(v.getUint32(e + 4, le), 200) : 0, at = n > 4 ? t + val(e) : e + 8;
+          let s = '';
+          for (let i = 0; i + 1 < n; i += 2) { const c = v.getUint16(at + i, true); if (!c) break; s += String.fromCharCode(c); }
+          out.title = s.replace(/[\x00-\x1f\x7f\u200e\u200f\u202a-\u202e\u2066-\u2069]+/g, ' ').trim().slice(0, 40);
+        } catch { /* ひとことなし */ }
+        return out;
       }
       p += 2 + len;
     }
-  } catch { /* 壊れた情報は日付なし */ }
-  return 0;
+  } catch { /* 壊れた情報は使わない */ }
+  return out;
 }
+export const exifDate = buf => exifInfo(buf).d;
 const W = '日月火水木金土';
 export const fmtTime = d => `${d.getHours()}:${String(d.getMinutes()).padStart(2, '0')}`;
 export const fmtDay = d => `${d.getMonth() + 1}月${d.getDate()}日（${W[d.getDay()]}）`;
-export const folderLabel = (root, p) => [root, ...p.split('/').slice(0, -1)].join(' / ');
+// 選んだ親フォルダを除いた、その下のフォルダ名
+export const folders = p => p.split('/').slice(0, -1);
 export const dateLabel = d => d ? `${Math.floor(d / 10000)}年${Math.floor(d / 100) % 100}月${d % 100}日` : '';
 export function agoLabel(d, now) {
   if (!d) return '';
@@ -257,4 +284,3 @@ export function cleanReading(o) {
   const t = o && o.t, h = o && o.h, at = o && o.at;
   return [t, h, at].every(Number.isFinite) && t > -50 && t < 80 && h >= 0 && h <= 100 ? { t, h, at } : null;
 }
-export const lastFolder = (root, p) => p.split('/').slice(-2, -1)[0] || root;

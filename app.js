@@ -1,7 +1,8 @@
-import { kindOf, skipDir, cleanSettings, inSchedule, isRecent, isToday, isSeason, Picker, mergeIndex, dateFromName, exifDate, takenLabel, comfort, sunTimes, moon, okFeedUrl, cleanReading, fmtTime, fmtDay, folderLabel, lastFolder, pickFx, dayKind } from './logic.js';
+import { kindOf, skipDir, cleanSettings, inSchedule, isRecent, isToday, isSeason, Picker, mergeIndex, dateFromName, exifDate, exifInfo, takenLabel, comfort, sunTimes, moon, okFeedUrl, cleanReading, fmtTime, fmtDay, folders, pickFx, dayKind } from './logic.js';
 import { Clock } from './clock.js';
+import { placeName } from './places.js';
 
-const VERSION = '1.2';
+const VERSION = '1.4';
 const $ = id => document.getElementById(id);
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const READ_TIMEOUT = 60000, RESCAN_MS = 3 * 3600e3, RETRY_MS = 60000, PRELOAD_MAX = 150 * 1048576, HIST_MAX = 51;
@@ -111,13 +112,13 @@ const readable = async f => { try { await withTimeout(f.slice(0, 1024).arrayBuff
 
 async function prepare(it) {
   const f = await openFile(it.p);
-  let blob = f, el, ok, date = dateFromName(it.p.split('/').pop());
+  let blob = f, el, ok, gps = null, title = '', date = dateFromName(it.p.split('/').pop());
   if (it.k === 'v' && S.preload && f.size <= PRELOAD_MAX) blob = new Blob([await withTimeout(f.arrayBuffer())], { type: f.type });
   const url = URL.createObjectURL(blob);
   try {
     if (it.k === 'i') {
       el = new Image(); el.src = url;
-      if (/\.jpe?g$/i.test(it.p)) date = exifDate(await withTimeout(f.slice(0, 65536).arrayBuffer())) || date;
+      if (/\.jpe?g$/i.test(it.p)) { const x = exifInfo(await withTimeout(f.slice(0, 65536).arrayBuffer())); date = x.d || date; gps = x.gps; title = x.title; if (it.d !== undefined && date) it.d = date; }   // あとから直した撮影日も、一覧に反映する
       ok = withTimeout(el.decode());
     } else {
       el = document.createElement('video'); el.muted = !S.sound; el.playsInline = true; el.preload = 'auto';
@@ -131,7 +132,9 @@ async function prepare(it) {
     if (e.message !== 'timeout' && await readable(f)) { e.format = true; }
     throw e;
   }
-  return { it, el, url, date };
+  const m = { it, el, url, date, title, place: '' };
+  if (gps && S.place) placeName(...gps).then(x => { m.place = x; if (current === m) labels(); }).catch(() => {});
+  return m;
 }
 function drop(m) {
   if (!m) return;
@@ -185,11 +188,16 @@ function show(m, quick) {
 }
 function labels() {
   const m = current, put = (id, on, t) => { $(id).textContent = t; $(id).hidden = !on || !t; };
-  put('folder', S.showFolder && m, m ? lastFolder(root.name, m.it.p) : '');
+  const f = m ? folders(m.it.p) : [];
+  put('folder', S.showFolder && m, f.join(' / '));
+  // 長いときは前のほうを省いて、一番下のフォルダ名を残す
+  for (let i = 1; i < f.length && !$('folder').hidden && $('folder').scrollWidth > $('folder').clientWidth; i++) $('folder').textContent = '… / ' + f.slice(i).join(' / ');
+  put('title', S.title && m, m ? m.title : '');
+  put('place', S.place && m, m ? m.place : '');
   put('taken', m, m ? takenLabel(m.date, new Date(), S) : '');
   const r = reading();
   put('room', m && S.tempPlay && feed, r ? `室温 ${r.t}℃　湿度 ${r.h}%` : '');
-  $('path').textContent = m ? folderLabel(root.name, m.it.p) + ' / ' + m.it.p.split('/').pop() : '';
+  $('path').textContent = m ? m.it.p.split('/').join(' / ') : '';
 }
 function clear() { drop(current); current = null; $('stage').replaceChildren(); labels(); }
 const clock = new Clock($('cbox'));
@@ -380,7 +388,7 @@ document.addEventListener('keydown', e => {
 
 /* ---- 設定画面 ---- */
 const F = $('form');
-const CHECKS = ['sub', 'sound', 'preload', 'showFolder', 'showNow', 'showDate', 'ago', 'onThisDay', 'season', 'comfort', 'sky', 'tempPlay', 'tempClock', 'zoom'], VALS = ['photoSec', 'videoSec', 'fit', 'recentDays', 'recentEvery', 'clockDim', 'clockStyle', 'lat', 'lon', 'fx'];
+const CHECKS = ['sub', 'sound', 'preload', 'showFolder', 'showNow', 'showDate', 'title', 'place', 'ago', 'onThisDay', 'season', 'comfort', 'sky', 'tempPlay', 'tempClock', 'zoom'], VALS = ['photoSec', 'videoSec', 'fit', 'recentDays', 'recentEvery', 'clockDim', 'clockStyle', 'lat', 'lon', 'fx'];
 const DAYS = [[1, '月'], [2, '火'], [3, '水'], [4, '木'], [5, '金'], [6, '土'], [0, '日'], [7, '祝']];
 const inp = (d, i, j) => F.elements[`w${d}${i}${j}`], getDay = d => [0, 1, 2].map(i => [inp(d, i, 0).value, inp(d, i, 1).value]);
 const setDay = (d, a) => { a.forEach((r, i) => r.forEach((v, j) => { inp(d, i, j).value = v; })); summary(d); };

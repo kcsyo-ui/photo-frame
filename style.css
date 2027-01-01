@@ -30,6 +30,7 @@ body:not(.active) #screen{cursor:none}
 .kup span{top:0}.klo span{bottom:0}.kfl{visibility:hidden}
 .kplain{display:flex;align-items:center;justify-content:center;gap:.35em;background:var(--card);border-radius:calc(var(--u)*7);white-space:nowrap}
 .kplain.k-info{--cf:12}.kplain.long{--cf:10.5}.kplain svg{height:1.5em;width:1.5em;flex:none}
+#title{font-size:clamp(18px,2.9vw,42px)!important}
 #toast{position:absolute;left:50%;top:8vh;transform:translateX(-50%);margin:0;padding:.4em 1em;border-radius:8px;background:rgba(0,0,0,.7);color:#fff;font-size:clamp(16px,2.4vw,32px);pointer-events:none}
 #msg{margin:0;padding:0 5vw;text-align:center;font-size:clamp(14px,2vw,22px);color:#aaa}
 #bar{position:fixed;left:0;right:0;bottom:0;padding:14px 16px 18px;background:rgba(20,20,20,.94);text-align:center}
