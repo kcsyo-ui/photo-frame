@@ -43,11 +43,17 @@
   <label class="row">何年前の写真か<input type="checkbox" name="ago"></label>
   <label class="row">室温と湿度<input type="checkbox" name="tempPlay"></label>
   <h2>時計の画面</h2>
-  <label class="row">時計の種類<select name="clockStyle"><option value="A">A パタパタ（黒）</option><option value="B">B パタパタ（置き時計風）</option><option value="C">C 腕時計風</option></select></label>
+  <p class="note">選んだ画面を順番に出します。1つだけなら切り替えません。時計の画面の左側・右側をタップしても切り替わります。</p>
+  <div id="faces" role="group" aria-label="出す画面"><label><input type="checkbox" name="face" value="A">A パタパタ（黒）</label><label><input type="checkbox" name="face" value="B">B パタパタ（置き時計風）</label><label><input type="checkbox" name="face" value="C">C デジタル腕時計風</label><label><input type="checkbox" name="face" value="D">D 夜光アナログ</label><label><input type="checkbox" name="face" value="E">E クラシック</label><label><input type="checkbox" name="face" value="F">F 扇型の温湿度計 ＊</label><label><input type="checkbox" name="face" value="G">G 夜光アナログと温湿度計</label><label><input type="checkbox" name="face" value="H">H 頑丈な腕時計風</label><label><input type="checkbox" name="face" value="I">I 銀色の腕時計風</label><label><input type="checkbox" name="face" value="J">J メタルの温湿度計 ＊</label><label><input type="checkbox" name="face" value="K1">K グラフ 1か月 ＊</label><label><input type="checkbox" name="face" value="K3">K グラフ 3か月 ＊</label><label><input type="checkbox" name="face" value="K6">K グラフ 6か月（週ごと） ＊</label></div>
+  <p class="note">＊は温湿度計の登録が必要です。値が届いていないときは飛ばします。3か月・6か月のグラフは、記録がたまるまでは、短いグラフを選んであればそちらだけを出します。</p>
+  <label class="row">1つの画面を出す秒数<input type="number" name="faceSec" min="5" max="3600"></label>
+  <label class="row">Hの色<select name="colorH"><option value="orange">黒×橙</option><option value="black">オールブラック</option><option value="khaki">カーキ</option></select></label>
+  <label class="row">Iの文字盤の色<select name="colorI"><option value="black">黒</option><option value="navy">紺</option><option value="green">深緑</option></select></label>
+  <label class="row">秒針をなめらかに動かす（D・G・H・I）<input type="checkbox" name="smooth"></label>
   <label class="row">時計の明るさ<select name="clockDim"><option value="high">明るめ</option><option value="mid">ふつう</option><option value="low">暗め</option></select></label>
-  <label class="row">室温と湿度<input type="checkbox" name="tempClock"></label>
+  <label class="row">A〜Cに室温と湿度も出す<input type="checkbox" name="tempClock"></label>
   <label class="row">快適さマーク<input type="checkbox" name="comfort"></label>
-  <label class="row">月の形・日の出と日の入り<input type="checkbox" name="sky"></label>
+  <label class="row">A〜Cに月の形・日の出と日の入りも出す<input type="checkbox" name="sky"></label>
   <div class="row"><span>場所（初期値は松江）</span><span class="pair"><label>緯度 <input type="number" name="lat" step="any"></label><label>経度 <input type="number" name="lon" step="any"></label></span></div>
   <h2>再生時刻</h2>
   <p class="note">曜日を押すと時刻を変えられます（1日に3つまで）。これ以外の時間は時計になります。祝日と振替休日は、曜日より「祝」を優先します。22:00〜1:00のように日をまたいでもかまいません。0:00〜0:00は一日中です。<span id="today"></span></p>

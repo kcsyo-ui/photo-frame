@@ -1,8 +1,8 @@
-import { kindOf, skipDir, cleanSettings, inSchedule, isRecent, isToday, isSeason, Picker, mergeIndex, dateFromName, exifDate, exifInfo, takenLabel, comfort, sunTimes, moon, okFeedUrl, cleanReading, fmtTime, fmtDay, folders, pickFx, dayKind } from './logic.js';
+import { kindOf, skipDir, cleanSettings, inSchedule, isRecent, isToday, isSeason, Picker, mergeIndex, dateFromName, exifDate, exifInfo, takenLabel, comfort, sunTimes, moon, okFeedUrl, cleanReading, fmtTime, fmtDay, folders, pickFx, dayKind, cleanHistory, historySpan, graphData, usableFaces } from './logic.js';
 import { Clock } from './clock.js';
 import { placeName } from './places.js';
 
-const VERSION = '1.4';
+const VERSION = '1.6';
 const $ = id => document.getElementById(id);
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const READ_TIMEOUT = 60000, RESCAN_MS = 3 * 3600e3, RETRY_MS = 60000, PRELOAD_MAX = 150 * 1048576, HIST_MAX = 51;
@@ -207,13 +207,32 @@ function getSky(d) {
   if (k !== skyAt) { const s = sunTimes(d, S.lat, S.lon), f = x => x ? fmtTime(x) : '--'; sky = { ...moon(d), rise: f(s.rise), set: f(s.set) }; skyAt = k; }
   return sky;
 }
+// 時計の画面を○秒ごとに順番に出す
+let face = '', faceAt = 0, swap = null, graphKey = '', graphs = null;
+const nowFaces = () => usableFaces(S.faces, !!(feed && reading().raw), feed ? historySpan(hist6, new Date()) : 0);
+function setFace(f) {
+  faceAt = Date.now(); if (f === face) return;
+  const first = !face || !wasClock || calm.matches;
+  if (swap) { swap.cancel(); swap = null; }
+  if (first) { face = f; return; }
+  const a = swap = $('cbox').animate([{ opacity: 1 }, { opacity: 0 }], { duration: 450, easing: 'ease-in', fill: 'forwards' });
+  a.onfinish = () => { face = f; drawClock(false); a.cancel(); swap = null; $('cbox').animate([{ opacity: 0 }, { opacity: 1 }], { duration: 700, easing: 'ease-out' }); };
+}
+function stepFace(n) { const a = nowFaces(); if (a.length < 2) return false; if (!swap) { setFace(a[(a.indexOf(face) + n + a.length) % a.length]); if (!swap) tick(); } return true; }
+function drawClock(move) {
+  const d = new Date(), r = reading(), old = 'ABC'.includes(face), on = !old || (feed && S.tempClock), mon = face[0] === 'K' ? +face[1] : 0;
+  if (mon) { const k = mon + d.toDateString() + histAt + ':' + (hist6 || []).length; if (k !== graphKey) { graphKey = k; graphs = graphData(hist6, mon, d); } }
+  clock.render({ style: face, dim: S.clockDim, now: d, temp: on ? r : null, t: r.t, h: r.h, raw: feed ? r.raw : null, comfort: on && S.comfort && feed && r.raw ? comfort(r.raw.t, r.raw.h) : null, sky: old && S.sky ? getSky(d) : null,
+    colorH: S.colorH, colorI: S.colorI, smooth: S.smooth, graph: graphs, graphAt: graphKey }, move);
+}
 let wasClock = false;
 function tick() {
   const d = new Date(), on = !$('clock').hidden;
   $('now').textContent = `${fmtDay(d)} ${fmtTime(d)}`; $('now').hidden = !S.showNow || !current;
   if (on) {
-    const r = feed && S.tempClock ? reading() : null;
-    clock.render({ style: S.clockStyle, dim: S.clockDim, now: d, temp: r, comfort: r && S.comfort && r.raw ? comfort(r.raw.t, r.raw.h) : null, sky: S.sky ? getSky(d) : null }, wasClock);
+    const a = nowFaces(), i = a.indexOf(face);
+    if (!swap && (i < 0 || (a.length > 1 && Date.now() - faceAt >= S.faceSec * 1000))) setFace(i < 0 ? a[0] : a[(i + 1) % a.length]);
+    drawClock(wasClock);
     // 焼き付き防止：1分ごとに少しずつ位置をずらす
     const m = d.getHours() * 60 + d.getMinutes();
     $('cbox').style.transform = `translate(${(m * 7 % 25) - 12}px, ${(m * 11 % 17) - 8}px)`;
@@ -222,18 +241,21 @@ function tick() {
 }
 
 /* ---- 温湿度（自分のGASから受け取るだけ） ---- */
-let feed = null, room = null, feedErr = '';
+let feed = null, room = null, feedErr = '', hist6 = null, histAt = 0;   // hist6：日ごとの最低・最高・平均（約6か月分）
 function reading() {
   const ok = room && Math.abs(Date.now() - room.at) < 30 * 60e3;   // 古い値は出さない
   return ok ? { t: room.t.toFixed(1), h: String(Math.round(room.h)), raw: room } : { t: '--', h: '--', raw: null };
 }
 async function fetchRoom() {
   if (!feed) return false;
+  const more = Date.now() - histAt > 3600e3;   // グラフの記録は1時間ごと
   try {
-    const r = await withTimeout(fetch(feed.url, { method: 'POST', body: JSON.stringify({ key: feed.key }), credentials: 'omit', referrerPolicy: 'no-referrer', cache: 'no-store' }), 30000);
-    const o = JSON.parse((await withTimeout(r.text(), 30000)).slice(0, 2000));
+    const r = await withTimeout(fetch(feed.url, { method: 'POST', body: JSON.stringify(more ? { key: feed.key, days: true } : { key: feed.key }), credentials: 'omit', referrerPolicy: 'no-referrer', cache: 'no-store' }), 30000);
+    const o = JSON.parse((await withTimeout(r.text(), 30000)).slice(0, 20000));
     if (!o.ok) { feedErr = o.error === 'key' ? '合言葉が違います' : 'まだ温湿度を読めていません（GASの setup を実行してください）'; return false; }
     const v = cleanReading(o); if (!v) { feedErr = '温湿度の値が正しくありません'; return false; }
+    const days = more ? cleanHistory(o.days) : null;
+    if (days) { hist6 = days; histAt = Date.now(); save('hist', days).catch(() => {}); }
     room = v; feedErr = Date.now() - v.at > 30 * 60e3 ? '値が30分以上古いままです' : ''; labels(); tick(); return true;
   } catch { feedErr = 'GASにつながりません。URLと、デプロイの「アクセスできるユーザー：全員」を確かめてください'; return false; }
 }
@@ -245,7 +267,7 @@ function wantPlay() {
 }
 const canPlay = () => root && allowed && Date.now() >= netDownUntil && (index || partial);
 function clockMsg() {
-  if (!root) return '画面を押して「設定」から、写真のフォルダを選んでください';
+  if (!root) return '画面の真ん中を2秒長押しして「設定」から、写真のフォルダを選んでください';
   if (!allowed) return '画面を押すと、写真のフォルダにつなぎ直します';
   if (!wantPlay()) return '';
   if (Date.now() < netDownUntil) return 'LANDISKにつながりません。1分ごとに自動でつなぎ直します';
@@ -321,13 +343,13 @@ async function hold(alive, settled) {
   }
 }
 let toastTimer;
+function say(t, ms = 1400) { $('toast').textContent = t; $('toast').hidden = false; clearTimeout(toastTimer); toastTimer = setTimeout(() => { $('toast').hidden = true; }, ms); }
 function step(n) {
   if (!current) return;
   const from = auto ? cur : goal;   // 自動で次へ移る途中なら、今見えている写真から数える
   const g = Math.min(hist.length, Math.max(0, from + n)), same = g === from; goal = g; auto = false; tapAt = performance.now();
   const back = hist.length - 1 - goal;
-  $('toast').textContent = same && n < 0 ? 'これより前はありません' : back > 0 ? `${back}枚前` : back === 0 ? '最新' : '次へ';
-  $('toast').hidden = false; clearTimeout(toastTimer); toastTimer = setTimeout(() => { $('toast').hidden = true; }, 1400);
+  say(same && n < 0 ? 'これより前はありません' : back > 0 ? `${back}枚前` : back === 0 ? '最新' : '次へ');
 }
 
 /* ---- 画面を消さない ---- */
@@ -367,11 +389,31 @@ function barLabels() {
   $('bPause').disabled = $('bPrev').disabled = $('bNext').disabled = !current;
   $('bMode').textContent = wantPlay() ? '時計にする' : '今だけ再生';
 }
+// チャイルドロック：操作バー（設定の入口）は、真ん中を2秒押し続けたときだけ開く
+const HOLD_MS = 2000;
+let press = null, swallow = false;
+const third = x => x < innerWidth / 3 ? -1 : x > innerWidth * 2 / 3 ? 1 : 0;
+function endPress() { if (!press) return; clearTimeout(press.t1); clearTimeout(press.t2); press = null; }
+$('screen').addEventListener('pointerdown', e => {
+  swallow = false;
+  if (press || !e.isPrimary) { endPress(); return; }   // 2本指は長押しにしない
+  if (e.button !== 0 || third(e.clientX) || !$('bar').hidden) return;
+  press = { x: e.clientX, y: e.clientY,
+    t1: setTimeout(() => say('そのまま押し続けてください', HOLD_MS), 500),
+    t2: setTimeout(() => { endPress(); swallow = true; $('toast').hidden = true; bar(true); }, HOLD_MS) };
+});
+addEventListener('pointermove', e => { if (press && e.isPrimary && Math.hypot(e.clientX - press.x, e.clientY - press.y) > 40) endPress(); });
+for (const k of ['pointerup', 'pointercancel', 'blur']) addEventListener(k, endPress);
+$('screen').addEventListener('contextmenu', e => e.preventDefault());
 $('screen').addEventListener('click', async e => {
-  if (root && !allowed) { try { if (await checkAllowed(true)) return; } catch { /* 下のバーを出す */ } }
-  // 再生中は、左3分の1で戻る・右3分の1で進む・中央で操作バー
-  if (current && $('clock').hidden) { const x = e.clientX / innerWidth; if (x < 1 / 3) { step(-1); return; } if (x > 2 / 3) { step(1); return; } }
-  bar($('bar').hidden);
+  if (swallow) { swallow = false; return; }   // 長押しで開いた直後に指を離した分
+  if (!$('bar').hidden) { bar(false); return; }
+  if (root && !allowed) { try { if (await checkAllowed(true)) return; } catch { /* 下の案内を出す */ } }
+  // 左3分の1で戻る・右3分の1で進む（時計のときは前・次の画面）
+  const n = third(e.clientX);
+  if (n && current && $('clock').hidden) { step(n); return; }
+  if (n && !$('clock').hidden && $('msg').hidden && stepFace(n)) return;
+  say('真ん中を2秒長押しすると、メニューが開きます', 2000);
 });
 $('bPause').onclick = () => { paused = !paused; bar(true); };
 $('bPrev').onclick = () => { step(-1); bar(true); };
@@ -383,12 +425,12 @@ document.addEventListener('keydown', e => {
   if ($('dlg').open) return;
   if (e.key === 'ArrowRight') step(1);
   else if (e.key === 'ArrowLeft') step(-1);
-  else if (e.key === ' ' && e.target === document.body) { e.preventDefault(); paused = !paused; bar(true); }
+  else if (e.key === ' ' && e.target === document.body) { e.preventDefault(); if (!current) return; paused = !paused; say(paused ? '一時停止' : '再生を続けます'); if (!$('bar').hidden) bar(true); }
 });
 
 /* ---- 設定画面 ---- */
 const F = $('form');
-const CHECKS = ['sub', 'sound', 'preload', 'showFolder', 'showNow', 'showDate', 'title', 'place', 'ago', 'onThisDay', 'season', 'comfort', 'sky', 'tempPlay', 'tempClock', 'zoom'], VALS = ['photoSec', 'videoSec', 'fit', 'recentDays', 'recentEvery', 'clockDim', 'clockStyle', 'lat', 'lon', 'fx'];
+const CHECKS = ['sub', 'sound', 'preload', 'showFolder', 'showNow', 'showDate', 'title', 'place', 'ago', 'onThisDay', 'season', 'comfort', 'sky', 'tempPlay', 'tempClock', 'zoom', 'smooth'], VALS = ['photoSec', 'videoSec', 'fit', 'recentDays', 'recentEvery', 'clockDim', 'faceSec', 'colorH', 'colorI', 'lat', 'lon', 'fx'];
 const DAYS = [[1, '月'], [2, '火'], [3, '水'], [4, '木'], [5, '金'], [6, '土'], [0, '日'], [7, '祝']];
 const inp = (d, i, j) => F.elements[`w${d}${i}${j}`], getDay = d => [0, 1, 2].map(i => [inp(d, i, 0).value, inp(d, i, 1).value]);
 const setDay = (d, a) => { a.forEach((r, i) => r.forEach((v, j) => { inp(d, i, j).value = v; })); summary(d); };
@@ -412,6 +454,7 @@ $('cpEnd').onclick = () => copyDay(6, [0, 7]);
 function fill() {
   for (const k of CHECKS) F.elements[k].checked = S[k];
   for (const k of VALS) F.elements[k].value = S[k];
+  for (const x of F.querySelectorAll('[name=face]')) x.checked = S.faces.includes(x.value);
   S.week.forEach((a, d) => setDay(d, a));
   const k = dayKind(new Date()); $('today').textContent = `今日は「${DAYS.find(x => x[0] === k)[1]}」の時刻で動きます。`;
   $('err').textContent = '';
@@ -421,6 +464,8 @@ F.addEventListener('submit', e => {
   const o = {};
   for (const k of CHECKS) o[k] = F.elements[k].checked;
   for (const k of VALS) o[k] = F.elements[k].value;
+  o.faces = [...F.querySelectorAll('[name=face]:checked')].map(x => x.value);
+  if (!o.faces.length) { $('faces').scrollIntoView({ block: 'center' }); $('err').textContent = '時計の画面を1つ以上選んでください'; return; }
   o.week = [0, 1, 2, 3, 4, 5, 6, 7].map(getDay);
   for (const [d, name] of DAYS) if (o.week[d].some(r => !r[0] !== !r[1])) { $('day' + d).open = true; $('day' + d).scrollIntoView({ block: 'center' }); $('err').textContent = `「${name}」の再生時刻は、始まりと終わりの両方を入れてください`; return; }
   const sub = S.sub, was = JSON.stringify(S.week); S = cleanSettings(o);
@@ -477,22 +522,23 @@ $('bRoom').onclick = async () => {
     if (!/^[\w-]{20,100}$/.test(key)) { T.textContent = '合言葉は、GASのログに出た pfs_ で始まる文字を入れてください'; return; }
   } else if (!feed) { T.textContent = 'URLと合言葉を入れてください'; return; }
   const old = feed; if (url) feed = { url, key };
+  histAt = 0;
   T.textContent = '確認中…'; $('bRoom').disabled = true;
   const ok = await fetchRoom(); $('bRoom').disabled = false;
   if (!ok) { T.textContent = feedErr; feed = old; return; }
   if (url) { await save('feed', feed); $('feedUrl').value = $('feedKey').value = ''; }
-  T.textContent = `登録済み：室温 ${room.t.toFixed(1)}℃　湿度 ${Math.round(room.h)}%` + (feedErr ? `（${feedErr}）` : '');
+  T.textContent = `登録済み：室温 ${room.t.toFixed(1)}℃　湿度 ${Math.round(room.h)}%` + (feedErr ? `（${feedErr}）` : '') + (histAt ? `\nグラフの記録：${hist6.length}日分` : '\nグラフには、中継（GAS）の Ver 1.1 が必要です');
 };
-$('bRoomDel').onclick = async () => { feed = room = null; await save('feed', null); $('roomSt').textContent = '登録を消しました'; look(); };
+$('bRoomDel').onclick = async () => { feed = room = hist6 = null; histAt = 0; await save('feed', null); await save('hist', null); $('roomSt').textContent = '登録を消しました'; look(); };
 
 /* ---- 開始 ---- */
 $('ver').textContent = 'Ver ' + VERSION;
-look(); setInterval(() => { tick(); if (current && new Date().getSeconds() === 0) labels(); }, 1000); setInterval(keepOn, 30000); keepOn();
+look(); (function beat() { setTimeout(beat, 1000 - Date.now() % 1000 + 5); tick(); if (current && new Date().getSeconds() === 0) labels(); })(); setInterval(keepOn, 30000); keepOn();
 setInterval(() => { if ($('dlg').open) status(); if (allowed && !scanning && Date.now() >= netDownUntil && Date.now() - lastScan > RESCAN_MS) scan(); }, 2000);
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
 if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
 setInterval(fetchRoom, 5 * 60e3);
-try { feed = await load('feed') || null; fetchRoom(); } catch (e) { console.error(e); }
+try { feed = await load('feed') || null; if (feed) hist6 = cleanHistory(await load('hist')); fetchRoom(); } catch (e) { console.error(e); }
 loop();
 try { root = await load('dir') || null; index = await load('index') || null; if (root) await checkAllowed(false); } catch (e) { console.error(e); }
 status();

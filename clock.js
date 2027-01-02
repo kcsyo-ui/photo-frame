@@ -1,4 +1,5 @@
-// 時計の画面（A・B：パタパタ、C：腕時計風）
+// 時計の画面（A・B：パタパタ、C：デジタル腕時計風。D〜K の絵は faces.js）
+import { FACE, faceKey } from './faces.js';
 const still = matchMedia('(prefers-reduced-motion: reduce)');
 const el = (c, ...kids) => { const x = document.createElement('div'); x.className = c; x.append(...kids); return x; };
 const NS = 'http://www.w3.org/2000/svg';
@@ -81,6 +82,8 @@ export class Clock {
   constructor(box) { this.box = box; this.sig = ''; }
   // s: {style, dim, now, temp:{t,h}|null, comfort|null, sky|null}、move: めくる動きを出すか
   render(s, move) {
+    if (FACE[s.style]) { this.face(s); return; }
+    this.stopSec();
     const d = s.now, H = (s.style === 'C' ? 202 : s.style === 'B' ? 160 : 168) + (s.temp ? (s.style === 'C' ? 43 : 42) : 0) + (s.sky ? (s.style === 'C' ? 38 : 34) : 0);
     const sig = [s.style, !!s.temp, !!s.comfort, !!s.sky].join();
     if (sig !== this.sig) { this.sig = sig; this.c = {}; this.box.replaceChildren(s.style === 'C' ? (this.lcd = svg(340, H, '')) : this.build(s)); this.box.className = 'k' + s.style; move = false; }
@@ -92,6 +95,28 @@ export class Clock {
     for (const k in this.c) this.c[k].set(v[k], move);
     if (s.comfort) this.pic(this.cf, face(s.comfort.face), s.comfort.text);
     if (s.sky) this.pic(this.mn, moonPic(s.sky.phase, 'currentColor', s.style === 'B' && s.dim !== 'low' ? 'var(--card)' : ''), s.sky.name);
+  }
+  stopSec() { if (this.spin) { this.spin.cancel(); this.spin = null; } }
+  // 変わらない絵・針・秒針を別の層にして、動くところだけを描き直す
+  face(s) {
+    const F = FACE[s.style], sig = [s.style, s.colorH, s.colorI, !!s.raw, s.smooth && !still.matches].join(), key = faceKey(s);
+    if (sig !== this.sig) {
+      this.stopSec(); this.sig = sig; this.key = this.hk = ''; this.q = 'g' + (Clock.n = (Clock.n || 0) + 1) + '_';
+      this.b = svg(340, 212, ''); this.h = svg(340, 212, ''); this.s = null;
+      const c = F.sec && F.sec(s), L = [this.b, this.h];
+      if (c) {
+        this.s = svg(340, 212, c.o); this.s.setAttribute('class', 'sec'); this.s.style.transformOrigin = `${c.x / 3.4}% ${c.y / 2.12}%`; L.splice(c.under ? 1 : 2, 0, this.s);
+        if (c.smooth && s.smooth && !still.matches) this.spin = this.s.animate([{ transform: 'rotate(0deg)' }, { transform: 'rotate(360deg)' }], { duration: 60000, iterations: Infinity });
+      }
+      this.box.className = 'dial k' + s.style; this.box.replaceChildren(el('dialbox', ...L)); this.box.style.setProperty('--dh', 212);
+    }
+    if (key !== this.key) { this.key = key; this.b.innerHTML = F.base(s, this.q); }
+    const d = s.now, hk = d.getHours() * 360 + d.getMinutes() * 6 + Math.floor(d.getSeconds() / 10);
+    if (F.hands && hk !== this.hk) { this.hk = hk; this.h.innerHTML = F.hands(s); }
+    if (!this.s) return;
+    const ms = d.getSeconds() * 1000 + d.getMilliseconds();
+    if (!this.spin) this.s.style.transform = `rotate(${d.getSeconds() * 6}deg)`;
+    else { const gap = Math.abs((this.spin.currentTime || 0) % 60000 - ms); if (Math.min(gap, 60000 - gap) > 250) this.spin.currentTime = ms; }   // 時計とのずれを直す
   }
   pic(box, body, text) { const k = body + text; if (box.dataset.k === k) return; box.dataset.k = k; box.classList.toggle('long', text.length > 5 && box.classList.contains('k-info')); box.replaceChildren(svg(24, 24, body), text); }
   build(s) {

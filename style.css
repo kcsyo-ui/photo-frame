@@ -53,3 +53,8 @@ summary b{flex:none;width:32px;height:32px;line-height:32px;border-radius:50%;te
 .foot{position:sticky;bottom:0;display:flex;gap:10px;justify-content:flex-end;align-items:center;background:#1c1c1c;padding:14px 0;border-top:1px solid #555}
 #err{color:#ff9b9b;font-size:14px;margin-right:auto}
 @media(prefers-reduced-motion:reduce){#cbox{transition:none!important}#clock{animation:none}}
+.dialbox{position:relative;width:calc(var(--u)*340);height:calc(var(--u)*212);opacity:.88}[data-dim=high] .dialbox{opacity:1}[data-dim=low] .dialbox{opacity:.4}[data-dim=low] .kE .dialbox,[data-dim=low] .kF .dialbox{opacity:.28}
+.dialbox svg{position:absolute;inset:0;width:100%;height:100%;overflow:visible}.dialbox .sec{will-change:transform}
+#faces{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:0 14px}#faces label{display:flex;align-items:center;gap:10px;min-height:46px}
+
+#screen{touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}#toast{z-index:2;text-align:center;width:max-content;max-width:90vw}

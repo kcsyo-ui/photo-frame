@@ -10,7 +10,7 @@ export const DEFAULTS = {
   recentDays: 30, recentEvery: 3,
   // 0=日 1=月 … 6=土 7=祝
   week: [WE, WD5, WD5, WD5, WD5, WD5, WE, WE], fx: 'auto', zoom: true,
-  showFolder: true, showNow: true, showDate: true, clockDim: 'mid', clockStyle: 'A',
+  showFolder: true, showNow: true, showDate: true, clockDim: 'mid', faces: ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K1', 'K3', 'K6'], faceSec: 30, colorH: 'orange', colorI: 'black', smooth: true,
   title: true, place: true, ago: true, onThisDay: true, season: true, comfort: true, sky: true, tempPlay: true, tempClock: true, lat: 35.47, lon: 133.05
 };
 
@@ -37,13 +37,15 @@ export function cleanSettings(o) {
   const ranges = (a, def) => [0, 1, 2].map(i => { const r = (Array.isArray(a) ? a : def)[i]; return Array.isArray(r) && isTime(r[0]) && isTime(r[1]) ? [r[0], r[1]] : ['', '']; });
   // Ver 1.1 までの「平日・土日」は、月〜金と土・日・祝に引き継ぐ
   const from = i => Array.isArray(s.week) ? s.week[i] : i >= 1 && i <= 5 ? s.weekday : s.weekend;
+  const faces = d.faces.filter(f => Array.isArray(s.faces) && s.faces.includes(f));
   return {
     sub: b('sub'), photoSec: num(s.photoSec, 3, 3600, d.photoSec), videoSec: num(s.videoSec, 3, 3600, d.videoSec),
     sound: b('sound'), preload: b('preload'), fit: one('fit', ['contain', 'cover']),
     recentDays: num(s.recentDays, 1, 3650, d.recentDays), recentEvery: num(s.recentEvery, 0, 10, d.recentEvery),
     week: d.week.map((def, i) => ranges(from(i), def)), fx: one('fx', ['auto', 'fade', 'black', 'grow', 'slide']), zoom: b('zoom'),
     showFolder: b('showFolder'), showNow: b('showNow'), showDate: b('showDate'),
-    clockDim: one('clockDim', ['high', 'mid', 'low']), clockStyle: one('clockStyle', ['A', 'B', 'C']),
+    clockDim: one('clockDim', ['high', 'mid', 'low']), faces: faces.length ? faces : [...d.faces], faceSec: num(s.faceSec, 5, 3600, d.faceSec),
+    colorH: one('colorH', ['orange', 'black', 'khaki']), colorI: one('colorI', ['black', 'navy', 'green']), smooth: b('smooth'),
     title: b('title'), place: b('place'), ago: b('ago'), onThisDay: b('onThisDay'), season: b('season'), comfort: b('comfort'), sky: b('sky'), tempPlay: b('tempPlay'), tempClock: b('tempClock'),
     lat: dec('lat', -65, 65), lon: dec('lon', -180, 180)
   };
@@ -283,4 +285,35 @@ export const okFeedUrl = u => /^https:\/\/script\.google\.com\/(a\/macros\/[\w.-
 export function cleanReading(o) {
   const t = o && o.t, h = o && o.h, at = o && o.at;
   return [t, h, at].every(Number.isFinite) && t > -50 && t < 80 && h >= 0 && h <= 100 ? { t, h, at } : null;
+}
+
+/* ---- 温湿度の記録とグラフ ---- */
+const dayNum = d => d.getFullYear() * 10000 + (d.getMonth() + 1) * 100 + d.getDate(), toDate = n => new Date(Math.floor(n / 10000), Math.floor(n / 100) % 100 - 1, n % 100);
+// 1日分は [年月日, 最低, 最高, 湿度の平均]。おかしな行は捨てる
+export function cleanHistory(a) {
+  if (!Array.isArray(a)) return null;
+  const m = new Map();
+  for (const r of a.slice(-400)) {
+    if (!Array.isArray(r) || r.length !== 4 || !r.every(Number.isFinite)) continue;
+    const [d, lo, hi, h] = r;
+    if (Number.isInteger(d) && d > 20200000 && d < 21000000 && dayNum(toDate(d)) === d && lo > -50 && hi < 80 && lo <= hi && h >= 0 && h <= 100) m.set(d, [d, lo, hi, h]);
+  }
+  return [...m.values()].sort((x, y) => x[0] - y[0]);
+}
+// 記録を始めた日から今日まで、何日たったか（今日を含む）
+export const historySpan = (days, now) => days && days.length ? Math.round((new Date(now.getFullYear(), now.getMonth(), now.getDate()) - toDate(days[0][0])) / 864e5) + 1 : 0;
+// 1か月=30日、3か月=91日は1日ごと。6か月は7日ずつまとめて26本
+export function graphData(days, mon, now) {
+  const by = new Map((days || []).map(r => [r[0], r])), w = mon === 6 ? 7 : 1, n = mon === 1 ? 30 : mon === 3 ? 91 : 26, out = [];
+  for (let i = n - 1; i >= 0; i--) {
+    const at = k => new Date(now.getFullYear(), now.getMonth(), now.getDate() - i * w - (w - 1) + k), rows = [];
+    for (let k = 0; k < w; k++) { const r = by.get(dayNum(at(k))); if (r) rows.push(r); }
+    out.push(rows.length ? { d: at(0), n: rows.length, lo: Math.min(...rows.map(r => r[1])), hi: Math.max(...rows.map(r => r[2])), h: rows.reduce((a, r) => a + r[3], 0) / rows.length } : { d: at(0), n: 0 });
+  }
+  return out;
+}
+// 今出せる時計の画面。温湿度がないとき F・J、記録がないとき K は飛ばす。記録が短いうちは、短いグラフだけ出す
+export function usableFaces(sel, hasRoom, span) {
+  const a = sel.filter(f => f === 'F' || f === 'J' ? hasRoom : f === 'K1' ? span > 0 : f === 'K3' ? span > (sel.includes('K1') ? 30 : 0) : f === 'K6' ? span > (sel.includes('K3') ? 91 : sel.includes('K1') ? 30 : 0) : true);
+  return a.length ? a : sel.slice(0, 1);
 }
