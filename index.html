@@ -42,6 +42,14 @@
   <label class="row">撮影日（分かるものだけ）<input type="checkbox" name="showDate"></label>
   <label class="row">何年前の写真か<input type="checkbox" name="ago"></label>
   <label class="row">室温と湿度<input type="checkbox" name="tempPlay"></label>
+  <h2>再生の合間に差し込む</h2>
+  <label class="row">写真・動画の合間に、時計などを差し込む<input type="checkbox" name="brk"></label>
+  <label class="row">何分に1回<input type="number" name="brkMin" min="1" max="240"></label>
+  <label class="row">1つを出す秒数<input type="number" name="brkSec" min="5" max="600"></label>
+  <label class="row">時計（A〜E・G〜I）<input type="checkbox" name="brkClock"></label>
+  <label class="row">温湿度計（F・J）<input type="checkbox" name="brkTemp"></label>
+  <label class="row">グラフ（K）<input type="checkbox" name="brkGraph"></label>
+  <p class="note">オンにしたものを1つずつ続けて出し、写真に戻ります。どの画面を出すかは、下の「時計の画面」で選んだ中から毎回順番に変わります。写真や動画の途中では切りません。</p>
   <h2>時計の画面</h2>
   <p class="note">選んだ画面を順番に出します。1つだけなら切り替えません。時計の画面の左側・右側をタップしても切り替わります。</p>
   <div id="faces" role="group" aria-label="出す画面"><label><input type="checkbox" name="face" value="A">A パタパタ（黒）</label><label><input type="checkbox" name="face" value="B">B パタパタ（置き時計風）</label><label><input type="checkbox" name="face" value="C">C デジタル腕時計風</label><label><input type="checkbox" name="face" value="D">D 夜光アナログ</label><label><input type="checkbox" name="face" value="E">E クラシック</label><label><input type="checkbox" name="face" value="F">F 扇型の温湿度計 ＊</label><label><input type="checkbox" name="face" value="G">G 夜光アナログと温湿度計</label><label><input type="checkbox" name="face" value="H">H 頑丈な腕時計風</label><label><input type="checkbox" name="face" value="I">I 銀色の腕時計風</label><label><input type="checkbox" name="face" value="J">J メタルの温湿度計 ＊</label><label><input type="checkbox" name="face" value="K1">K グラフ 1か月 ＊</label><label><input type="checkbox" name="face" value="K3">K グラフ 3か月 ＊</label><label><input type="checkbox" name="face" value="K6">K グラフ 6か月（週ごと） ＊</label></div>

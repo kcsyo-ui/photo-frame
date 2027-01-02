@@ -11,6 +11,7 @@ export const DEFAULTS = {
   // 0=日 1=月 … 6=土 7=祝
   week: [WE, WD5, WD5, WD5, WD5, WD5, WE, WE], fx: 'auto', zoom: true,
   showFolder: true, showNow: true, showDate: true, clockDim: 'mid', faces: ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K1', 'K3', 'K6'], faceSec: 30, colorH: 'orange', colorI: 'black', smooth: true,
+  brk: true, brkMin: 10, brkSec: 10, brkClock: true, brkTemp: true, brkGraph: true,
   title: true, place: true, ago: true, onThisDay: true, season: true, comfort: true, sky: true, tempPlay: true, tempClock: true, lat: 35.47, lon: 133.05
 };
 
@@ -46,6 +47,7 @@ export function cleanSettings(o) {
     showFolder: b('showFolder'), showNow: b('showNow'), showDate: b('showDate'),
     clockDim: one('clockDim', ['high', 'mid', 'low']), faces: faces.length ? faces : [...d.faces], faceSec: num(s.faceSec, 5, 3600, d.faceSec),
     colorH: one('colorH', ['orange', 'black', 'khaki']), colorI: one('colorI', ['black', 'navy', 'green']), smooth: b('smooth'),
+    brk: b('brk'), brkMin: num(s.brkMin, 1, 240, d.brkMin), brkSec: num(s.brkSec, 5, 600, d.brkSec), brkClock: b('brkClock'), brkTemp: b('brkTemp'), brkGraph: b('brkGraph'),
     title: b('title'), place: b('place'), ago: b('ago'), onThisDay: b('onThisDay'), season: b('season'), comfort: b('comfort'), sky: b('sky'), tempPlay: b('tempPlay'), tempClock: b('tempClock'),
     lat: dec('lat', -65, 65), lon: dec('lon', -180, 180)
   };
@@ -313,7 +315,10 @@ export function graphData(days, mon, now) {
   return out;
 }
 // 今出せる時計の画面。温湿度がないとき F・J、記録がないとき K は飛ばす。記録が短いうちは、短いグラフだけ出す
-export function usableFaces(sel, hasRoom, span) {
-  const a = sel.filter(f => f === 'F' || f === 'J' ? hasRoom : f === 'K1' ? span > 0 : f === 'K3' ? span > (sel.includes('K1') ? 30 : 0) : f === 'K6' ? span > (sel.includes('K3') ? 91 : sel.includes('K1') ? 30 : 0) : true);
-  return a.length ? a : sel.slice(0, 1);
+const canShow = (sel, hasRoom, span) => sel.filter(f => f === 'F' || f === 'J' ? hasRoom : f === 'K1' ? span > 0 : f === 'K3' ? span > (sel.includes('K1') ? 30 : 0) : f === 'K6' ? span > (sel.includes('K3') ? 91 : sel.includes('K1') ? 30 : 0) : true);
+export function usableFaces(sel, hasRoom, span) { const a = canShow(sel, hasRoom, span); return a.length ? a : sel.slice(0, 1); }
+// 再生の合間に出す画面。時計・温湿度計・グラフから1つずつ。turn（何回目か）で種類を順番に変える
+export function breakFaces(s, hasRoom, span, turn) {
+  const a = canShow(s.faces, hasRoom, span), kind = f => f === 'F' || f === 'J' ? 'brkTemp' : f[0] === 'K' ? 'brkGraph' : 'brkClock';
+  return ['brkClock', 'brkTemp', 'brkGraph'].filter(k => s[k]).map(k => a.filter(f => kind(f) === k)).filter(x => x.length).map(x => x[turn % x.length]);
 }
